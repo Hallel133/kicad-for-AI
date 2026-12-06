@@ -203,6 +203,7 @@ jobs:
             -DCMAKE_JOB_POOLS="link=1" -DCMAKE_JOB_POOL_LINK=link \
             -DCMAKE_PREFIX_PATH="$( brew --prefix )" \
             -DSQLite3_ROOT="$( brew --prefix sqlite )" \
+            -DNGSPICE_LIB_NAME=ngspice \
             -DCMAKE_INSTALL_PREFIX="$PWD/dist" \
             -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_SPICE_QA=OFF -DKICAD_SIGNAL_INTEGRITY=OFF \
             -DKICAD_UPDATE_CHECK=OFF -DKICAD_BUILD_I18N=OFF -DKICAD_INSTALL_DEMOS=OFF \
