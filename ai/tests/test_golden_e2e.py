@@ -56,7 +56,7 @@ def ref_of( placed: dict ) -> str:
 def test_full_flow( project ):
     # ---------------------------------------------------------------- schematic
     j1 = server.add_symbol( "Connector:USB_C_Receptacle_USB2.0_16P", 30.48, 50.8,
-                            footprint="Connector_USB:USB_C_Receptacle_HCTL_HC-TYPE-C-16P-01A" )
+                            footprint="Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal" )
     assert any( p["number"] == "A4" for p in j1["pins"] )
 
     r_cc1 = server.add_symbol( "Device:R", 76.2, 40.64, value="5.1k", footprint=SMD_R )
@@ -109,7 +109,9 @@ def test_full_flow( project ):
     assert len( server.list_footprints() ) == 9
 
     server.set_stackup( 2, 1.6 )
-    server.set_design_rules( min_clearance=0.15, min_track_width=0.15, min_via_diameter=0.5, min_via_drill=0.3 )
+    # One spoke is enough to tie the connector's shield tabs to ground
+    server.set_design_rules( min_clearance=0.15, min_track_width=0.15, min_via_diameter=0.5, min_via_drill=0.3,
+                             min_thermal_spokes=1 )
     server.set_netclass( "Power", nets=[ "VBUS", "+3V3", "GND" ], track_width=0.5 )
     server.set_board_outline( width=45, height=30, x=100, y=100, corner_radius=1 )
 

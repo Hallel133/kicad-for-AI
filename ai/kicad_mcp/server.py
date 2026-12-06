@@ -308,10 +308,14 @@ def set_stackup( copper_layers: Literal[2, 4, 6, 8] = 2, thickness_mm: Mm = 1.6 
 def set_design_rules( min_clearance: Mm | None = None, min_track_width: Mm | None = None,
                       min_via_diameter: Mm | None = None, min_via_drill: Mm | None = None,
                       min_annular_ring: Mm | None = None, copper_edge_clearance: Mm | None = None,
-                      min_hole_clearance: Mm | None = None ) -> dict:
-    """Set board-wide minimum design rules, e.g. a fab's capabilities (JLCPCB: 0.127 clearance/track, 0.3 drill)."""
+                      min_hole_clearance: Mm | None = None, min_thermal_spokes: int | None = None ) -> dict:
+    """Set board-wide minimum design rules, e.g. a fab's capabilities (JLCPCB: 0.127 clearance/track, 0.3 drill).
+
+    min_thermal_spokes is the fewest thermal relief spokes a pad may have to a pour (KiCad default 2).
+    """
     return STATE.require().set_design_rules( min_clearance, min_track_width, min_via_diameter, min_via_drill,
-                                             min_annular_ring, copper_edge_clearance, min_hole_clearance )
+                                             min_annular_ring, copper_edge_clearance, min_hole_clearance,
+                                             min_thermal_spokes )
 
 
 @tool()

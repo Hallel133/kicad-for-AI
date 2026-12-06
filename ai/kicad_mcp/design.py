@@ -647,7 +647,7 @@ class Design:
     def set_design_rules( self, min_clearance: float | None = None, min_track_width: float | None = None,
                           min_via_diameter: float | None = None, min_via_drill: float | None = None,
                           min_annular_ring: float | None = None, copper_edge_clearance: float | None = None,
-                          min_hole_clearance: float | None = None ) -> dict:
+                          min_hole_clearance: float | None = None, min_thermal_spokes: int | None = None ) -> dict:
         get = bcmd.GetBoardDesignRules()
         get.board.CopyFrom( self.pcb )
         rules = self.call( get, bcmd.BoardDesignRulesResponse ).rules
@@ -661,14 +661,19 @@ class Design:
             if value is not None:
                 getattr( c, field ).value_nm = nm( value )
 
+        if min_thermal_spokes is not None:
+            c.min_resolved_spokes = min_thermal_spokes
+
         req = bcmd.SetBoardDesignRules( rules=rules )
         req.board.CopyFrom( self.pcb )
 
         with self.guard.edit( "set design rules", None, commit=False ):
             out = self.call( req, bcmd.BoardDesignRulesResponse ).rules.constraints
 
-        return { f.name: mm( getattr( out, f.name ).value_nm ) for f in out.DESCRIPTOR.fields
-                 if f.message_type is not None and f.message_type.name == "Distance" }
+        result = { f.name: mm( getattr( out, f.name ).value_nm ) for f in out.DESCRIPTOR.fields
+                   if f.message_type is not None and f.message_type.name == "Distance" }
+        result["min_thermal_spokes"] = out.min_resolved_spokes
+        return result
 
     def set_netclass( self, name: str, nets: list[str] | None = None, clearance: float | None = None,
                       track_width: float | None = None, via_diameter: float | None = None,
