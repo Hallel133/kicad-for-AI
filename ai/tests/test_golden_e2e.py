@@ -14,6 +14,7 @@ Freerouting (Java) is used only as a fallback.
 import os
 import shutil
 import subprocess
+import pathlib
 import zipfile
 
 import pytest
@@ -117,8 +118,18 @@ def test_full_flow( project ):
 
     server.place_footprint( J1, 104, 115, rotation=270, locked=True )
     server.place_footprint( J2, 141, 115, rotation=0, locked=True )
+
+    # The connector footprint's signal pads sit closer to its plastic pegs than the board-wide hole
+    # clearance; relax it for this part only
+    rule = server.set_custom_rule( "USB-C pegs", f"A.Parent == '{J1}' || B.Parent == '{J1}'",
+                                   "hole_clearance", min=0.15 )
+    assert rule["rules"][0]["constraints"][0] == { "type": "hole_clearance", "min": 0.15 }
+
+    # CC pull-downs go right beside their pins, between the VBUS pin pairs, as the agent guide says
+    server.place_footprint( RCC1, 111.5, 113.9, rotation=0, locked=True )
+    server.place_footprint( RCC2, 111.5, 116.6, rotation=0, locked=True )
     placed = server.auto_place( mode="optimize" )
-    assert placed["placed"] >= 7
+    assert placed["placed"] >= 5, placed
 
     for fp in server.list_footprints():
         x, y = fp["at"]
@@ -156,10 +167,13 @@ def test_full_flow( project ):
     with zipfile.ZipFile( fab["gerber_zip"] ) as z:
         names = z.namelist()
 
-    for suffix in ( "F_Cu.gbr", "B_Cu.gbr", "Edge_Cuts.gbr", "F_Mask.gbr", ".drl" ):
-        assert any( n.endswith( suffix ) for n in names ), ( suffix, names )
+    # Gerbers carry Protel extensions (.gtl, .gbl ...), which the fab houses expect
+    for part in ( "-F_Cu.", "-B_Cu.", "-Edge_Cuts.", "-F_Mask.", "-B_Mask.", ".drl" ):
+        assert any( part in n for n in names ), ( part, names )
 
     assert fab["downgraded_copy"]["ok"], fab["downgraded_copy"]
+    copy = pathlib.Path( fab["downgraded_copy"]["path"] )
+    assert ( copy / "usb_ldo.kicad_pcb" ).read_text().startswith( "(kicad_pcb" ), sorted( copy.iterdir() )
 
 
 def test_undo_restores_previous_state( project ):

@@ -9,7 +9,7 @@
 
 Every mutating tool runs inside :func:`Guard.edit`, which
 
-1. snapshots the project files into ``<project>/.kicad-mcp/history/NNNN``,
+1. snapshots the project files into ``<project>/.kicad-mcp-backups/history/NNNN``,
 2. opens an API commit, runs the edit, and ends the commit (dropping it on error),
 3. saves the documents and checks that the saved files are well-formed,
 4. restores the snapshot and reloads the documents if anything went wrong.
@@ -25,7 +25,7 @@ import shutil
 from typing import Iterator
 
 from kicad_mcp.client import ApiError, TransportError
-from kicad_mcp.session import KiCadSession
+from kicad_mcp.session import STATE_DIR, KiCadSession
 from kicad_mcp._proto.common.commands import editor_commands_pb2
 from kicad_mcp._proto.common.types import base_types_pb2
 
@@ -86,7 +86,7 @@ class Guard:
     def __init__( self, session: KiCadSession, keep: int = 50 ):
         self.session = session
         self.keep = keep
-        self.history = session.project.directory / ".kicad-mcp" / "history"
+        self.history = session.project.directory / STATE_DIR / "history"
         self.history.mkdir( parents=True, exist_ok=True )
 
     # ------------------------------------------------------------------ checkpoints

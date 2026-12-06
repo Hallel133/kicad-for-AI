@@ -117,8 +117,8 @@ claude mcp add kicad --env KICAD_CLI=/opt/kicad-ai/bin/kicad-cli -- kicad-mcp
 
 | Path | Content |
 |---|---|
-| `<project>/.kicad-mcp/history/NNNN/` | Checkpoints. The last 50 are kept. |
-| `<project>/.kicad-mcp/render/` | Rendered images. |
+| `<project>/.kicad-mcp-backups/history/NNNN/` | Checkpoints. The last 50 are kept. |
+| `<project>/.kicad-mcp-backups/render/` | Rendered images. |
 | `<project>/fab/<timestamp>/` | Gerbers and drill zip, `bom.csv`, `cpl-<fab>.csv`, schematic PDF, STEP, and `kicad-10.0/` (the downgraded copy). |
 
 ## Tests

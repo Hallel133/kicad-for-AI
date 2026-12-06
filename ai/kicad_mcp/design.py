@@ -29,12 +29,13 @@ from kicad_mcp import runners
 from kicad_mcp.client import ApiError
 from kicad_mcp.libindex import LibraryIndex
 from kicad_mcp.safety import Guard
-from kicad_mcp.session import KiCadSession, ProjectFiles
+from kicad_mcp.session import STATE_DIR, KiCadSession, ProjectFiles
 
 from kicad_mcp._proto.board import board_ai_commands_pb2 as bai
 from kicad_mcp._proto.board import board_commands_pb2 as bcmd
 from kicad_mcp._proto.board import board_jobs_pb2 as bjobs
 from kicad_mcp._proto.board import board_pb2
+from kicad_mcp._proto.board import board_rules_pb2 as brules
 from kicad_mcp._proto.board import board_tasks_pb2 as btasks
 from kicad_mcp._proto.board import board_types_pb2 as btypes
 from kicad_mcp._proto.common.commands import annotation_commands_pb2 as anno
@@ -125,7 +126,7 @@ class Design:
         self.guard = Guard( self.session )
         self.lib = libindex
         self.kicli = runners.KiCadCli( self.session.cli )
-        self.work = project.directory / ".kicad-mcp"
+        self.work = project.directory / STATE_DIR
 
     # ================================================================== project
 
@@ -674,6 +675,119 @@ class Design:
                    if f.message_type is not None and f.message_type.name == "Distance" }
         result["min_thermal_spokes"] = out.min_resolved_spokes
         return result
+
+    # Constraints whose value is a count or ratio rather than a distance in mm
+    UNITLESS_CONSTRAINTS = { "min_resolved_spokes", "via_count", "microvia_stack_depth", "hole_aspect_ratio",
+                             "track_angle" }
+
+    def list_custom_rules( self ) -> dict:
+        get = bcmd.GetCustomDesignRules()
+        get.board.CopyFrom( self.pcb )
+        resp = self.call( get, bcmd.CustomRulesResponse )
+        return { "status": _enum_name( resp, "status" ), "error": resp.error_text,
+                 "rules": [ self._rule_dict( r ) for r in resp.rules ] }
+
+    def _rule_dict( self, rule ) -> dict:
+        out = { "name": rule.name, "condition": rule.condition, "severity": _enum_name( rule, "severity" ),
+                "constraints": [] }
+
+        if rule.HasField( "single_layer" ):
+            out["layer"] = _enum_name( rule, "single_layer" )
+        elif rule.HasField( "layer_mode" ):
+            out["layer"] = _enum_name( rule, "layer_mode" )
+
+        for c in rule.constraints:
+            kind = _enum_name( c, "type" )
+            entry = { "type": kind }
+
+            if c.HasField( "numeric" ):
+                scale = ( lambda v: v ) if kind in self.UNITLESS_CONSTRAINTS else mm
+
+                for bound in ( "min", "opt", "max" ):
+                    if c.numeric.HasField( bound ):
+                        entry[bound] = scale( getattr( c.numeric, bound ) )
+
+            out["constraints"].append( entry )
+
+        return out
+
+    def set_custom_rule( self, name: str, condition: str, constraint: str, min: float | None = None,
+                         opt: float | None = None, max: float | None = None, layer: str | None = None,
+                         severity: str | None = None ) -> dict:
+        """Add or replace (by name) one custom DRC rule with a single numeric constraint."""
+        kind = constraint.strip().lower()
+        type_value = brules.CustomRuleConstraintType.DESCRIPTOR.values_by_name.get( "CRCT_" + kind.upper() )
+
+        if type_value is None or kind in ( "unknown", "disallow", "zone_connection", "assertion",
+                                           "net_chain_return_path" ):
+            raise DesignError( f"unsupported constraint {constraint}; use a numeric one such as clearance, "
+                               "hole_clearance, track_width, via_diameter, hole_size, edge_clearance, "
+                               "min_resolved_spokes" )
+
+        if min is None and opt is None and max is None:
+            raise DesignError( "give at least one of min, opt or max" )
+
+        rule = brules.CustomRule( name=name, condition=condition )
+        c = rule.constraints.add( type=type_value.number )
+        scale = ( lambda v: int( round( v ) ) ) if kind in self.UNITLESS_CONSTRAINTS else nm
+
+        for bound, value in ( ( "min", min ), ( "opt", opt ), ( "max", max ) ):
+            if value is not None:
+                setattr( c.numeric, bound, scale( value ) )
+
+        if layer:
+            if layer.lower() in ( "outer", "inner" ):
+                rule.layer_mode = brules.CRLM_OUTER if layer.lower() == "outer" else brules.CRLM_INNER
+            else:
+                rule.single_layer = _layer( layer )
+
+        if severity:
+            sev = types.RuleSeverity.DESCRIPTOR.values_by_name.get( "RS_" + severity.upper() )
+
+            if sev is None:
+                raise DesignError( "severity must be error, warning, info or ignore" )
+
+            rule.severity = sev.number
+        else:
+            rule.severity = types.RS_ERROR
+
+        get = bcmd.GetCustomDesignRules()
+        get.board.CopyFrom( self.pcb )
+        current = self.call( get, bcmd.CustomRulesResponse )
+
+        if current.status == bcmd.CRS_INVALID:
+            raise DesignError( f"the board's custom rules file does not parse: {current.error_text}" )
+
+        req = bcmd.SetCustomDesignRules()
+        req.board.CopyFrom( self.pcb )
+        req.rules.extend( [ r for r in current.rules if r.name != name ] )
+        req.rules.append( rule )
+
+        with self.guard.edit( f"custom rule {name}", None, commit=False ):
+            resp = self.call( req, bcmd.CustomRulesResponse )
+
+            if resp.status == bcmd.CRS_INVALID:
+                raise DesignError( f"rule rejected: {resp.error_text}" )
+
+        return { "rules": [ self._rule_dict( r ) for r in resp.rules ] }
+
+    def remove_custom_rule( self, name: str ) -> dict:
+        get = bcmd.GetCustomDesignRules()
+        get.board.CopyFrom( self.pcb )
+        current = self.call( get, bcmd.CustomRulesResponse )
+        keep = [ r for r in current.rules if r.name != name ]
+
+        if len( keep ) == len( current.rules ):
+            raise DesignError( f"no custom rule named {name}" )
+
+        req = bcmd.SetCustomDesignRules()
+        req.board.CopyFrom( self.pcb )
+        req.rules.extend( keep )
+
+        with self.guard.edit( f"remove custom rule {name}", None, commit=False ):
+            resp = self.call( req, bcmd.CustomRulesResponse )
+
+        return { "rules": [ self._rule_dict( r ) for r in resp.rules ] }
 
     def set_netclass( self, name: str, nets: list[str] | None = None, clearance: float | None = None,
                       track_width: float | None = None, via_diameter: float | None = None,
@@ -1405,8 +1519,17 @@ class Design:
         downgrade = None
 
         if downgrade_to:
-            r = self.kicli.downgrade_project( self.project.pro, out / f"kicad-{downgrade_to}", downgrade_to )
-            downgrade = { "ok": r.ok, "path": str( out / f"kicad-{downgrade_to}" ), "report": r.output[-2000:] }
+            # kicad-cli refuses a destination inside the project, so write it elsewhere and move it in
+            dest = out / f"kicad-{downgrade_to}"
+
+            with tempfile.TemporaryDirectory( prefix="kicad-mcp-downgrade-" ) as tmp:
+                staging = pathlib.Path( tmp ) / dest.name
+                r = self.kicli.downgrade_project( self.project.pro, staging, downgrade_to )
+
+                if r.ok:
+                    shutil.move( str( staging ), str( dest ) )
+
+            downgrade = { "ok": r.ok, "path": str( dest ) if r.ok else None, "report": r.output[-2000:] }
 
         return {
             "ok": True,

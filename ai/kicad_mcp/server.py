@@ -319,6 +319,36 @@ def set_design_rules( min_clearance: Mm | None = None, min_track_width: Mm | Non
 
 
 @tool()
+def set_custom_rule( name: str, condition: str, constraint: str, min: float | None = None,
+                     opt: float | None = None, max: float | None = None, layer: str | None = None,
+                     severity: str | None = None ) -> dict:
+    """Add or replace (by name) a scoped custom DRC rule, written to the project's .kicad_dru file.
+
+    Use it to relax or tighten one constraint for some items only, instead of changing the board-wide
+    minimum. condition is a KiCad rule expression over items A and B, e.g.
+    "A.Parent == 'J1' || B.Parent == 'J1'", "A.NetClass == 'Power'", "A.Type == 'Via'".
+    constraint is a numeric constraint name: clearance, hole_clearance, hole_to_hole, edge_clearance,
+    track_width, via_diameter, hole_size, annular_width, courtyard_clearance, silk_clearance,
+    thermal_relief_gap, thermal_spoke_width, min_resolved_spokes, length, skew, diff_pair_gap ...
+    Values are in mm, except counts (min_resolved_spokes, via_count). layer is optional: "outer", "inner"
+    or a layer name. severity: error (default), warning, info or ignore.
+    """
+    return STATE.require().set_custom_rule( name, condition, constraint, min, opt, max, layer, severity )
+
+
+@tool( READ_ONLY )
+def list_custom_rules() -> dict:
+    """The board's custom DRC rules, with their conditions and constraints (mm)."""
+    return STATE.require().list_custom_rules()
+
+
+@tool()
+def remove_custom_rule( name: str ) -> dict:
+    """Remove a custom DRC rule by name."""
+    return STATE.require().remove_custom_rule( name )
+
+
+@tool()
 def set_netclass( name: str, nets: list[str] | None = None, clearance: Mm | None = None,
                   track_width: Mm | None = None, via_diameter: Mm | None = None,
                   via_drill: Mm | None = None ) -> dict:

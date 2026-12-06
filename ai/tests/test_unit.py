@@ -223,7 +223,10 @@ def test_private_config_has_library_tables( tmp_path, monkeypatch ):
     ( footprints / "Resistor_SMD.pretty" ).mkdir( parents=True )
 
     monkeypatch.setenv( "KICAD_MCP_CACHE", str( tmp_path / "cache" ) )
-    monkeypatch.delenv( "KICAD_CONFIG_HOME", raising=False )
+    for var in ( "KICAD_CONFIG_HOME", "KICAD10_SYMBOL_DIR", "KICAD10_FOOTPRINT_DIR", "KICAD9_SYMBOL_DIR",
+                 "KICAD9_FOOTPRINT_DIR" ):
+        monkeypatch.delenv( var, raising=False )
+
     monkeypatch.setattr( libindex, "symbol_dir", lambda: symbols )
     monkeypatch.setattr( libindex, "footprint_dir", lambda: footprints )
 

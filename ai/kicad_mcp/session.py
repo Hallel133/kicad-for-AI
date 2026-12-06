@@ -31,6 +31,11 @@ DOC_PCB = base_types_pb2.DOCTYPE_PCB
 DOC_PROJECT = base_types_pb2.DOCTYPE_PROJECT
 
 
+
+# Per-project state: checkpoints, logs, renders and routing scratch. KiCad skips folders named
+# "*-backups" when it copies a project (downgrade export), so the checkpoints never reach a copy.
+STATE_DIR = ".kicad-mcp-backups"
+
 def find_kicad_cli() -> str:
     """Locate the kicad-cli binary of the AI-enabled KiCad build."""
     env = os.environ.get( "KICAD_CLI" )
@@ -117,7 +122,7 @@ class KiCadSession:
                 return
 
             self.stop()
-            state = self.project.directory / ".kicad-mcp"
+            state = self.project.directory / STATE_DIR
             state.mkdir( parents=True, exist_ok=True )
             self.log_path = state / "api-server.log"
             log = open( self.log_path, "ab" )
