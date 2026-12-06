@@ -185,7 +185,7 @@ jobs:
       - name: Dependencies
         run: |
           brew update
-          brew install ninja ccache cmake pkg-config gettext wxwidgets opencascade protobuf nng ngspice glm glew \
+          brew install ninja ccache cmake pkg-config gettext wxwidgets opencascade protobuf nng libngspice glm glew \
             boost libgit2 cairo pixman harfbuzz freetype fontconfig sqlite zstd unixodbc poppler zint \
             glslang spirv-tools spirv-cross vulkan-headers python@3.12
           sw_vers
