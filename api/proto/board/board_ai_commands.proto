@@ -1,0 +1,133 @@
+/*
+ * This program source code file is part of KiCad, a free EDA CAD application.
+ *
+ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/*
+ * Higher-level board commands intended for automated (agent) clients.
+ * All of these work in headless mode (kicad-cli api-server) as well as in the GUI.
+ */
+
+syntax = "proto3";
+
+package kiapi.board.commands;
+
+import "common/types/base_types.proto";
+
+
+/**
+ * Lists the connections that still need to be routed.  Returns RatsnestResponse.
+ */
+message GetRatsnest
+{
+  kiapi.common.types.DocumentSpecifier board = 1;
+
+  // Only report these nets (by name); all nets if empty
+  repeated string nets = 2;
+}
+
+message RatsnestEndpoint
+{
+  // Reference of the footprint owning the item, empty for tracks/vias/zones
+  string reference = 1;
+
+  // Pad number when the item is a pad
+  string pad = 2;
+
+  kiapi.common.types.Vector2 position = 3;
+  kiapi.common.types.KIID item = 4;
+}
+
+message UnroutedConnection
+{
+  string net = 1;
+  RatsnestEndpoint from = 2;
+  RatsnestEndpoint to = 3;
+  kiapi.common.types.Distance length = 4;
+}
+
+message NetRatsnestSummary
+{
+  string net = 1;
+  int32 unrouted = 2;
+}
+
+message RatsnestResponse
+{
+  repeated UnroutedConnection connections = 1;
+  repeated NetRatsnestSummary nets = 2;
+  int32 total_unrouted = 3;
+}
+
+enum AutoplaceMode
+{
+  APM_UNKNOWN = 0;
+
+  // Pack footprints next to each other, grouped by schematic sheet, starting at the given area origin
+  APM_SPREAD = 1;
+
+  // Optimize placement inside the board outline (Edge.Cuts) to reduce ratsnest length
+  APM_AUTOPLACE = 2;
+}
+
+/**
+ * Places footprints automatically.  Locked footprints are never moved.
+ * Returns AutoplaceFootprintsResponse.
+ */
+message AutoplaceFootprints
+{
+  kiapi.common.types.DocumentSpecifier board = 1;
+
+  // References of the footprints to place; all unlocked footprints if empty
+  repeated string references = 2;
+
+  AutoplaceMode mode = 3;
+
+  // For APM_SPREAD: top-left corner where the footprints are packed (default: right of the board)
+  optional kiapi.common.types.Vector2 origin = 4;
+
+  // For APM_SPREAD: gap kept between footprints (default 1 mm)
+  optional kiapi.common.types.Distance gap = 5;
+}
+
+message AutoplaceFootprintsResponse
+{
+  int32 placed = 1;
+  bool completed = 2;
+  string message = 3;
+}
+
+/**
+ * Sets the copper layer count and total board thickness, rebuilding a default stackup.
+ * Content on removed copper layers is deleted.  Returns SetBoardStackupBasicResponse.
+ */
+message SetBoardStackupBasic
+{
+  kiapi.common.types.DocumentSpecifier board = 1;
+
+  // Even number >= 2
+  uint32 copper_layer_count = 2;
+
+  // Total board thickness; default 1.6 mm
+  optional kiapi.common.types.Distance board_thickness = 3;
+}
+
+message SetBoardStackupBasicResponse
+{
+  uint32 copper_layer_count = 1;
+  kiapi.common.types.Distance board_thickness = 2;
+}

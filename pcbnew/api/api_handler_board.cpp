@@ -32,6 +32,7 @@
 #include <board_design_settings.h>
 #include <footprint.h>
 #include <kicad_clipboard.h>
+#include <pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h>
 #include <pad.h>
 #include <pcb_base_edit_frame.h>
 #include <pcb_field.h>
@@ -1538,7 +1539,124 @@ HANDLER_RESULT<CreateItemsResponse> API_HANDLER_BOARD::handleParseAndCreateItems
     if( std::optional<ApiResponseStatus> busy = checkForBusy() )
         return tl::unexpected( *busy );
 
+    if( thisDocumentType() != kiapi::common::types::DOCTYPE_PCB )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_UNIMPLEMENTED );
+        e.set_error_message( "ParseAndCreateItemsFromString is only available for boards" );
+        return tl::unexpected( e );
+    }
+
+    // The contents use the board file syntax: either a whole (kicad_pcb ...) or a (footprint ...)
+    std::unique_ptr<BOARD_ITEM> parsed;
+
+    try
+    {
+        PCB_IO_KICAD_SEXPR io;
+        parsed.reset( io.Parse( wxString::FromUTF8( aCtx.Request.contents() ) ) );
+    }
+    catch( const IO_ERROR& ioe )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+        e.set_error_message( ioe.What().ToStdString() );
+        return tl::unexpected( e );
+    }
+
+    if( !parsed )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+        e.set_error_message( "the contents did not contain any board items" );
+        return tl::unexpected( e );
+    }
+
+    BOARD* target = board();
+    std::vector<BOARD_ITEM*> items;
+    std::unique_ptr<BOARD> source;
+
+    if( parsed->Type() == PCB_T )
+    {
+        source.reset( static_cast<BOARD*>( parsed.release() ) );
+
+        // Refuse unknown net names instead of silently creating new nets, so a typo in a net
+        // name cannot produce a disconnected copper item
+        std::set<wxString> unknownNets;
+
+        for( BOARD_CONNECTED_ITEM* item : source->AllConnectedItems() )
+        {
+            const wxString& net = item->GetNetname();
+
+            if( !net.IsEmpty() && !target->FindNet( net ) )
+                unknownNets.insert( net );
+        }
+
+        if( !unknownNets.empty() )
+        {
+            ApiResponseStatus e;
+            e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+            wxString names;
+
+            for( const wxString& net : unknownNets )
+                names << ( names.IsEmpty() ? wxString() : wxString( wxS( ", " ) ) ) << net;
+
+            e.set_error_message( "unknown net(s): " + names.ToStdString() );
+            return tl::unexpected( e );
+        }
+
+        source->MapNets( target );
+
+        for( BOARD_ITEM* item : source->GetItemSet() )
+        {
+            if( item->Type() != PCB_MARKER_T )
+                items.push_back( item );
+        }
+
+        source->RemoveAll();
+    }
+    else if( parsed->Type() == PCB_FOOTPRINT_T )
+    {
+        items.push_back( parsed.release() );
+    }
+    else
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+        e.set_error_message( "the contents must be a (kicad_pcb ...) or (footprint ...) expression" );
+        return tl::unexpected( e );
+    }
+
+    BOARD_COMMIT*       commit = static_cast<BOARD_COMMIT*>( getCurrentCommit( aCtx.ClientName ) );
     CreateItemsResponse response;
+
+    for( BOARD_ITEM* item : items )
+    {
+        // Pasted items always get fresh identities
+        item->ResetUuid();
+        item->RunOnChildren(
+                []( BOARD_ITEM* aChild )
+                {
+                    aChild->ResetUuid();
+                },
+                RECURSE_MODE::RECURSE );
+
+        item->SetParent( target );
+
+        if( item->Type() == PCB_FOOTPRINT_T )
+            static_cast<FOOTPRINT*>( item )->SetPath( KIID_PATH() );
+
+        commit->Add( item );
+
+        ItemCreationResult* result = response.add_created_items();
+        result->mutable_status()->set_code( ItemStatusCode::ISC_OK );
+        item->Serialize( *result->mutable_item() );
+    }
+
+    response.set_status( kiapi::common::types::ItemRequestStatus::IRS_OK );
+
+    if( !m_activeClients.count( aCtx.ClientName ) )
+        pushCurrentCommit( aCtx.ClientName, _( "Created items from text via API" ) );
+
     return response;
 }
 

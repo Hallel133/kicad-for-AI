@@ -719,6 +719,10 @@ FOOTPRINT* AR_AUTOPLACER::pickFootprint()
 
 void AR_AUTOPLACER::drawPlacementRoutingMatrix( )
 {
+    // No overlay when running without a canvas (e.g. from the API in headless mode)
+    if( !m_overlay )
+        return;
+
     // Draw the board free area
     m_overlay->Clear();
     m_overlay->SetIsFill( true );

@@ -1,0 +1,201 @@
+/*
+ * This program source code file is part of KiCad, a free EDA CAD application.
+ *
+ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/*
+ * Higher-level schematic editing commands intended for automated (agent) clients.
+ * All of these work in headless mode (kicad-cli api-server) as well as in the GUI.
+ */
+
+syntax = "proto3";
+
+package kiapi.schematic.commands;
+
+import "common/types/base_types.proto";
+
+
+enum AnnotationOrder
+{
+  AO_UNKNOWN     = 0;
+  AO_BY_X        = 1; // Left to right, then top to bottom
+  AO_BY_Y        = 2; // Top to bottom, then left to right
+  AO_UNSORTED    = 3; // Order of the items in the file
+}
+
+/**
+ * Assigns reference designators to every non-power symbol of the schematic.
+ * Returns AnnotateSchematicResponse.
+ */
+message AnnotateSchematic
+{
+  kiapi.common.types.DocumentSpecifier schematic = 1;
+
+  // Renumber symbols that already have a reference, not only the unannotated ones (e.g. "R?")
+  bool reset_existing = 2;
+
+  AnnotationOrder order = 3;
+
+  // First number to use for each prefix; 0 means 1
+  int32 start_number = 4;
+}
+
+message AnnotatedSymbol
+{
+  kiapi.common.types.KIID id = 1;
+  string old_reference = 2;
+  string new_reference = 3;
+}
+
+message AnnotateSchematicResponse
+{
+  repeated AnnotatedSymbol changes = 1;
+
+  // Human-readable report, including any annotation errors
+  string report = 2;
+
+  int32 error_count = 3;
+}
+
+/**
+ * The direction a wire leaves a pin, away from the symbol body.
+ */
+enum PinExitDirection
+{
+  PED_UNKNOWN = 0;
+  PED_LEFT    = 1;
+  PED_RIGHT   = 2;
+  PED_UP      = 3;
+  PED_DOWN    = 4;
+}
+
+message PlacedPin
+{
+  string number = 1;
+  string name = 2;
+
+  // Absolute connection point of the pin on the sheet
+  kiapi.common.types.Vector2 position = 3;
+
+  PinExitDirection exit_direction = 4;
+
+  kiapi.common.types.ElectricalPinType electrical_type = 5;
+
+  // Name of the net the pin is on, or empty if the pin is unconnected
+  string net = 6;
+
+  bool hidden = 7;
+}
+
+message PlacedSymbolPins
+{
+  kiapi.common.types.KIID symbol = 1;
+  string reference = 2;
+  string value = 3;
+  string footprint = 4;
+  kiapi.common.types.LibraryIdentifier lib_id = 5;
+  int32 unit = 6;
+  kiapi.common.types.SheetPath sheet = 7;
+  repeated PlacedPin pins = 8;
+
+  // Bounding box of the symbol body and pins (without fields)
+  kiapi.common.types.Box2 body_bbox = 9;
+}
+
+/**
+ * Returns the absolute pin positions of placed symbols.  Returns GetSymbolPinsResponse.
+ */
+message GetSymbolPins
+{
+  kiapi.common.types.DocumentSpecifier schematic = 1;
+
+  // Symbols to report; if empty, all symbols on all sheets are reported
+  repeated kiapi.common.types.KIID symbols = 2;
+
+  // Alternatively (or in addition), select symbols by reference designator
+  repeated string references = 3;
+}
+
+message GetSymbolPinsResponse
+{
+  repeated PlacedSymbolPins symbols = 1;
+}
+
+enum PinConnectionStyle
+{
+  PCS_UNKNOWN      = 0;
+  PCS_LOCAL_LABEL  = 1; // A short wire stub ending in a local net label
+  PCS_GLOBAL_LABEL = 2; // A short wire stub ending in a global label
+  PCS_POWER_SYMBOL = 3; // A short wire stub ending in a power symbol (power:<net name>)
+  PCS_NO_CONNECT   = 4; // A no-connect flag on the pin; net name is ignored
+}
+
+message PinReference
+{
+  // Reference designator of the symbol, e.g. "U1"
+  string reference = 1;
+
+  // Pin number, or pin name if no pin has this number
+  string pin = 2;
+}
+
+/**
+ * Connects a set of pins to a named net without drawing long wires: every pin gets a short
+ * stub in its exit direction, terminated by a label, power symbol or no-connect flag.
+ * Returns ConnectPinsToNetResponse.
+ */
+message ConnectPinsToNet
+{
+  kiapi.common.types.ItemHeader header = 1;
+  string net = 2;
+  repeated PinReference pins = 3;
+  PinConnectionStyle style = 4;
+
+  // Length of the wire stub; defaults to 2.54 mm.  Zero places the terminator on the pin.
+  optional kiapi.common.types.Distance stub_length = 5;
+
+  // Library for power symbols; defaults to "power"
+  string power_library = 6;
+}
+
+message PinConnectionResult
+{
+  PinReference pin = 1;
+  bool ok = 2;
+  string error = 3;
+  repeated kiapi.common.types.KIID created_items = 4;
+}
+
+message ConnectPinsToNetResponse
+{
+  repeated PinConnectionResult results = 1;
+}
+
+/**
+ * Adds missing junctions, splits wires at junctions, merges collinear wire segments and
+ * removes duplicate or zero-length items on every sheet.  Returns CleanupSchematicWiringResponse.
+ */
+message CleanupSchematicWiring
+{
+  kiapi.common.types.DocumentSpecifier schematic = 1;
+}
+
+message CleanupSchematicWiringResponse
+{
+  int32 junctions_added = 1;
+  int32 wires_split = 2;
+}

@@ -32,6 +32,7 @@
 #include <api/common/commands/variant_commands.pb.h>
 #include <api/common/tasks.pb.h>
 #include <api/schematic/schematic_commands.pb.h>
+#include <api/schematic/schematic_ai_commands.pb.h>
 #include <api/schematic/schematic_jobs.pb.h>
 #include <api/schematic/schematic_tasks.pb.h>
 #include <kiid.h>
@@ -110,6 +111,20 @@ protected:
     PROJECT& project() const { return context()->Prj(); }
 
 private:
+    // Agent-oriented commands, implemented in api_handler_sch_ai.cpp
+    HANDLER_RESULT<kiapi::schematic::commands::AnnotateSchematicResponse>
+    handleAnnotateSchematic( const HANDLER_CONTEXT<kiapi::schematic::commands::AnnotateSchematic>& aCtx );
+
+    HANDLER_RESULT<kiapi::schematic::commands::GetSymbolPinsResponse>
+    handleGetSymbolPins( const HANDLER_CONTEXT<kiapi::schematic::commands::GetSymbolPins>& aCtx );
+
+    HANDLER_RESULT<kiapi::schematic::commands::ConnectPinsToNetResponse>
+    handleConnectPinsToNet( const HANDLER_CONTEXT<kiapi::schematic::commands::ConnectPinsToNet>& aCtx );
+
+    HANDLER_RESULT<kiapi::schematic::commands::CleanupSchematicWiringResponse>
+    handleCleanupSchematicWiring(
+            const HANDLER_CONTEXT<kiapi::schematic::commands::CleanupSchematicWiring>& aCtx );
+
     HANDLER_RESULT<google::protobuf::Empty> handleSaveDocument(
             const HANDLER_CONTEXT<commands::SaveDocument>& aCtx );
     HANDLER_RESULT<google::protobuf::Empty> handleSaveDocumentAs(

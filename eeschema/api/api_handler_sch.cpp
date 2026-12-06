@@ -208,6 +208,12 @@ API_HANDLER_SCH::API_HANDLER_SCH( std::shared_ptr<SCH_CONTEXT> aContext,
             &API_HANDLER_SCH::handleExpandTextVariables );
     registerHandler<PlaceSymbolFromLibrary, PlaceFromLibraryResponse>(
             &API_HANDLER_SCH::handlePlaceSymbolFromLibrary );
+
+    registerHandler<AnnotateSchematic, AnnotateSchematicResponse>( &API_HANDLER_SCH::handleAnnotateSchematic );
+    registerHandler<GetSymbolPins, GetSymbolPinsResponse>( &API_HANDLER_SCH::handleGetSymbolPins );
+    registerHandler<ConnectPinsToNet, ConnectPinsToNetResponse>( &API_HANDLER_SCH::handleConnectPinsToNet );
+    registerHandler<CleanupSchematicWiring, CleanupSchematicWiringResponse>(
+            &API_HANDLER_SCH::handleCleanupSchematicWiring );
 }
 
 

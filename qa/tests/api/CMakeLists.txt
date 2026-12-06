@@ -27,6 +27,7 @@ set( QA_API_SRCS
     test_api_jobs.cpp
     test_api_run_action.cpp
     test_api_wizards.cpp
+    test_api_ai_commands.cpp
     )
 
 add_executable( qa_api

@@ -25,6 +25,7 @@
 #include <api/pcb_context.h>
 #include <api/board/board_jobs.pb.h>
 #include <api/board/board_tasks.pb.h>
+#include <api/board/board_ai_commands.pb.h>
 #include <api/common/commands/annotation_commands.pb.h>
 #include <api/common/tasks.pb.h>
 #include <api/internal/cross_probe_commands.pb.h>
@@ -179,6 +180,16 @@ private:
     HANDLER_RESULT<Empty> handleSetCurrentVariant( const HANDLER_CONTEXT<commands::SetCurrentVariant>& aCtx );
     HANDLER_RESULT<commands::CurrentVariantResponse>
     handleGetCurrentVariant( const HANDLER_CONTEXT<commands::GetCurrentVariant>& aCtx );
+
+    // Agent-oriented commands, implemented in api_handler_pcb_ai.cpp
+    HANDLER_RESULT<kiapi::board::commands::RatsnestResponse>
+    handleGetRatsnest( const HANDLER_CONTEXT<kiapi::board::commands::GetRatsnest>& aCtx );
+
+    HANDLER_RESULT<kiapi::board::commands::AutoplaceFootprintsResponse>
+    handleAutoplaceFootprints( const HANDLER_CONTEXT<kiapi::board::commands::AutoplaceFootprints>& aCtx );
+
+    HANDLER_RESULT<kiapi::board::commands::SetBoardStackupBasicResponse>
+    handleSetBoardStackupBasic( const HANDLER_CONTEXT<kiapi::board::commands::SetBoardStackupBasic>& aCtx );
 
     HANDLER_RESULT<kiapi::common::commands::PlaceFromLibraryResponse> handlePlaceFootprintFromLibrary(
             const HANDLER_CONTEXT<kiapi::board::commands::PlaceFootprintFromLibrary>& aCtx );

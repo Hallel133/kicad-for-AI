@@ -43,6 +43,7 @@ set( KIAPI_PROTO_SRCS
 
     board/board.proto
     board/board_commands.proto
+    board/board_ai_commands.proto
     board/board_jobs.proto
     board/board_types.proto
     board/board_rules.proto
@@ -50,6 +51,7 @@ set( KIAPI_PROTO_SRCS
 
     schematic/schematic_types.proto
     schematic/schematic_commands.proto
+    schematic/schematic_ai_commands.proto
     schematic/schematic_jobs.proto
     schematic/schematic_rules.proto
     schematic/schematic_tasks.proto

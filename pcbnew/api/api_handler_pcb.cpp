@@ -181,6 +181,12 @@ API_HANDLER_PCB::API_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext, PCB_EDI
     registerHandler<InjectDrcError, InjectDrcErrorResponse>(
             &API_HANDLER_PCB::handleInjectDrcError );
 
+    registerHandler<GetRatsnest, RatsnestResponse>( &API_HANDLER_PCB::handleGetRatsnest );
+    registerHandler<AutoplaceFootprints, AutoplaceFootprintsResponse>(
+            &API_HANDLER_PCB::handleAutoplaceFootprints );
+    registerHandler<SetBoardStackupBasic, SetBoardStackupBasicResponse>(
+            &API_HANDLER_PCB::handleSetBoardStackupBasic );
+
     registerHandler<GetVariants, VariantsResponse>( &API_HANDLER_PCB::handleGetVariants );
     registerHandler<AddVariant, Empty>( &API_HANDLER_PCB::handleAddVariant );
     registerHandler<DeleteVariant, Empty>( &API_HANDLER_PCB::handleDeleteVariant );
