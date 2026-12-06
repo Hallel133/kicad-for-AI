@@ -75,9 +75,11 @@ jobs:
           pip install build grpcio-tools pytest
           python -m kicad_mcp.proto_gen ../api/proto
           python -m build --wheel --outdir ../dist
-      - name: Unit tests
+      - name: Unit tests against the installed wheel
         working-directory: ai
-        run: pytest -q -m "not e2e"
+        run: |
+          pip install ../dist/*.whl
+          pytest -q -m "not e2e"
       - name: Wheel contents and MCP handshake from a clean install
         run: |
           python -m zipfile -l dist/*.whl | grep -q "kicad_mcp/_proto/board/board_ai_commands_pb2.py"
