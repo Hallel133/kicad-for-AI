@@ -184,6 +184,7 @@ API_HANDLER_PCB::API_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext, PCB_EDI
     registerHandler<GetRatsnest, RatsnestResponse>( &API_HANDLER_PCB::handleGetRatsnest );
     registerHandler<AutoplaceFootprints, AutoplaceFootprintsResponse>(
             &API_HANDLER_PCB::handleAutoplaceFootprints );
+    registerHandler<PlaceFootprints, PlaceFootprintsResponse>( &API_HANDLER_PCB::handlePlaceFootprints );
     registerHandler<SetBoardStackupBasic, SetBoardStackupBasicResponse>(
             &API_HANDLER_PCB::handleSetBoardStackupBasic );
     registerHandler<RouteConnection, RouteConnectionResponse>( &API_HANDLER_PCB::handleRouteConnection );
@@ -3642,6 +3643,15 @@ API_HANDLER_PCB::handlePlaceFootprintFromLibrary( const HANDLER_CONTEXT<PlaceFoo
         e.set_status( ApiStatusCode::AS_BAD_REQUEST );
         e.set_error_message( "layer must be F_Cu or B_Cu" );
         return tl::unexpected( e );
+    }
+
+    // A headless server has nothing that starts the library load, and the adapter only serves loaded libraries
+    FOOTPRINT_LIBRARY_ADAPTER* adapter = PROJECT_PCB::FootprintLibAdapter( board()->GetProject() );
+
+    if( !adapter->IsLibraryLoaded( libId.GetLibNickname() ) )
+    {
+        adapter->AsyncLoad();
+        adapter->BlockUntilLoaded();
     }
 
     std::unique_ptr<FOOTPRINT> footprint( LoadFootprintFromProject( board(), libId ) );

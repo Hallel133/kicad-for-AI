@@ -314,7 +314,8 @@ class Design:
         if reference:
             req.reference = reference
 
-        with self.guard.edit( f"add symbol {lib_id}", self.sch ):
+        # Reading the new symbol back needs it on the schematic, so no API commit is held open
+        with self.guard.edit( f"add symbol {lib_id}", self.sch, commit=False ):
             resp = self.call( req, lcmd.PlaceFromLibraryResponse )
             sid = _any_id( resp.item )
 
@@ -458,7 +459,8 @@ class Design:
         with self.guard.edit( "annotate", self.sch ):
             resp = self.call( req, sai.AnnotateSchematicResponse )
 
-        return { "changes": { c.old_reference: c.new_reference for c in resp.changes },
+        return { "changes": [ { "id": c.id.value, "old": c.old_reference, "new": c.new_reference }
+                              for c in resp.changes ],
                  "errors": resp.error_count, "report": resp.report }
 
     def cleanup_wiring( self ) -> dict:
@@ -772,32 +774,39 @@ class Design:
 
     def place_footprint( self, reference: str, x: float, y: float, rotation: float | None = None,
                          side: str | None = None, locked: bool | None = None ) -> dict:
-        fp = self._footprint( reference )
+        if side not in ( None, "top", "bottom" ):
+            raise DesignError( "side must be 'top' or 'bottom'" )
+
+        # PlaceFootprints moves the footprint like the editor does; updating the item itself would leave its pads
+        # at their old absolute positions
+        placement = bai.FootprintPlacement( reference=reference, position=vec( x, y ) )
+
+        if rotation is not None:
+            placement.orientation.value_degrees = rotation
+
+        if side is not None:
+            placement.layer = btypes.BL_B_Cu if side == "bottom" else btypes.BL_F_Cu
+
+        if locked is not None:
+            placement.locked = types.LS_LOCKED if locked else types.LS_UNLOCKED
+
+        req = bai.PlaceFootprints( placements=[ placement ] )
+        req.board.CopyFrom( self.pcb )
 
         with self.guard.edit( f"place {reference}", self.pcb ):
-            want_back = side == "bottom"
-            is_back = fp.layer == btypes.BL_B_Cu
+            resp = self.call( req, bai.PlaceFootprintsResponse )
 
-            if side is not None and want_back != is_back:
-                flip = bcmd.FlipItems( items=[ fp.id ], direction=bcmd.BFD_LEFT_RIGHT )
-                flip.header.document.CopyFrom( self.pcb )
-                self.call( flip, bcmd.FlipItemsResponse )
-                fp = self._footprint( reference )
+        result = resp.results[0]
 
-            fp.position.CopyFrom( vec( x, y ) )
+        if not result.ok:
+            raise DesignError( result.error )
 
-            if rotation is not None:
-                fp.orientation.value_degrees = rotation
-
-            if locked is not None:
-                fp.locked = types.LS_LOCKED if locked else types.LS_UNLOCKED
-
-            self._update( self.pcb, [ fp ] )
-
-        placed = self._footprint( reference )
-        return { "reference": reference, "at": pt( placed.position ),
-                 "rotation": placed.orientation.value_degrees,
-                 "side": "bottom" if placed.layer == btypes.BL_B_Cu else "top" }
+        box = result.bounding_box
+        return { "reference": reference, "at": pt( result.position ),
+                 "rotation": result.orientation.value_degrees,
+                 "side": "bottom" if result.layer == btypes.BL_B_Cu else "top",
+                 "bbox_mm": { "min": pt( box.position ),
+                              "size": [ mm( box.size.x_nm ), mm( box.size.y_nm ) ] } }
 
     def auto_place( self, references: list[str] | None = None, mode: str = "spread",
                     origin: list[float] | None = None, gap_mm: float = 1.0 ) -> dict:

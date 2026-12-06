@@ -188,6 +188,9 @@ private:
     HANDLER_RESULT<kiapi::board::commands::AutoplaceFootprintsResponse>
     handleAutoplaceFootprints( const HANDLER_CONTEXT<kiapi::board::commands::AutoplaceFootprints>& aCtx );
 
+    HANDLER_RESULT<kiapi::board::commands::PlaceFootprintsResponse>
+    handlePlaceFootprints( const HANDLER_CONTEXT<kiapi::board::commands::PlaceFootprints>& aCtx );
+
     HANDLER_RESULT<kiapi::board::commands::SetBoardStackupBasicResponse>
     handleSetBoardStackupBasic( const HANDLER_CONTEXT<kiapi::board::commands::SetBoardStackupBasic>& aCtx );
 

@@ -50,6 +50,8 @@
 
 #include <fmt.h>
 
+#include <set>
+
 using namespace kiapi::common;
 using namespace kiapi::schematic::commands;
 
@@ -181,10 +183,23 @@ std::vector<FOUND_SYMBOL> findSymbolsByRef( SCHEMATIC& aSchematic, const wxStrin
 
 
 /// Find the pin of \a aRef matching \a aPin by number first, then by name.
+/// Returns nothing and sets \a aError when two symbols share the reference and the unit, since the pin
+/// could then be either one.
 std::optional<std::pair<SCH_PIN*, FOUND_SYMBOL>> findPin( SCHEMATIC& aSchematic, const wxString& aRef,
-                                                         const wxString& aPin )
+                                                         const wxString& aPin, wxString& aError )
 {
     std::vector<FOUND_SYMBOL> symbols = findSymbolsByRef( aSchematic, aRef );
+    std::set<int>             units;
+
+    for( const FOUND_SYMBOL& found : symbols )
+    {
+        if( !units.insert( found.symbol->GetUnitSelection( &found.sheet ) ).second )
+        {
+            aError = wxString::Format( wxS( "reference %s is used by more than one symbol; annotate first" ),
+                                       aRef );
+            return std::nullopt;
+        }
+    }
 
     for( bool byName : { false, true } )
     {
@@ -225,7 +240,8 @@ API_HANDLER_SCH::handleAnnotateSchematic( const HANDLER_CONTEXT<AnnotateSchemati
     else if( aCtx.Request.order() == AO_UNSORTED )
         order = UNSORTED;
 
-    int startNumber = std::max( 1, aCtx.Request.start_number() );
+    // The request gives the first number to use; the annotator numbers after the value it is given
+    int startNumber = std::max( 1, aCtx.Request.start_number() ) - 1;
     bool reset = aCtx.Request.reset_existing();
 
     // Remember the previous references so the response can list what changed
@@ -421,6 +437,12 @@ API_HANDLER_SCH::handleConnectPinsToNet( const HANDLER_CONTEXT<ConnectPinsToNet>
         powerId = LIB_ID( lib, net );
         SYMBOL_LIBRARY_ADAPTER* adapter = PROJECT_SCH::SymbolLibAdapter( &project() );
 
+        if( !adapter->IsLibraryLoaded( lib ) )
+        {
+            adapter->AsyncLoad();
+            adapter->BlockUntilLoaded();
+        }
+
         try
         {
             powerLibSymbol = adapter->LoadSymbol( powerId );
@@ -455,13 +477,19 @@ API_HANDLER_SCH::handleConnectPinsToNet( const HANDLER_CONTEXT<ConnectPinsToNet>
         PinConnectionResult* result = response.add_results();
         *result->mutable_pin() = pinRef;
 
-        auto found = findPin( *sch, wxString::FromUTF8( pinRef.reference() ),
-                              wxString::FromUTF8( pinRef.pin() ) );
+        wxString lookupError;
+        auto     found = findPin( *sch, wxString::FromUTF8( pinRef.reference() ),
+                                  wxString::FromUTF8( pinRef.pin() ), lookupError );
 
         if( !found )
         {
             result->set_ok( false );
-            result->set_error( fmt::format( "pin {}.{} not found", pinRef.reference(), pinRef.pin() ) );
+
+            if( lookupError.IsEmpty() )
+                result->set_error( fmt::format( "pin {}.{} not found", pinRef.reference(), pinRef.pin() ) );
+            else
+                result->set_error( lookupError.ToStdString() );
+
             continue;
         }
 

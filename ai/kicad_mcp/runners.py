@@ -153,8 +153,14 @@ def run_freerouting( dsn: pathlib.Path, ses: pathlib.Path, max_passes: int = 100
         return RunResult( False, -1, "Freerouting is not installed: install a Java runtime and set "
                                      "FREEROUTING_JAR to freerouting.jar" )
 
+    # Freerouting 2.1 does not stop at the pass limit, so its own job timeout ends the run, early enough to
+    # write the session file before the process is killed
+    budget = max( 30, int( timeout ) - 60 )
+    job_timeout = f"{budget // 3600:02d}:{budget % 3600 // 60:02d}:{budget % 60:02d}"
+
     args = [ java, "-Djava.awt.headless=true", "-jar", jar, "-de", str( dsn ), "-do", str( ses ),
-             "-mp", str( max_passes ), "-mt", str( threads ), "--gui.enabled=false",
+             "-mp", str( max_passes ), f"--router.max_passes={max_passes}", f"--router.job_timeout={job_timeout}",
+             "-mt", str( threads ), "--gui.enabled=false",
              # Keep the router offline: no usage analytics, no API server
              "--usage_and_diagnostic_data.disable_analytics=true", "--api_server.enabled=false" ]
     result = run( args, cwd=dsn.parent, timeout=timeout )

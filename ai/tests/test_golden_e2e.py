@@ -91,8 +91,11 @@ def test_full_flow( project ):
     server.cleanup_wiring()
 
     netlist = server.get_netlist()
-    assert set( netlist["nets"]["VBUS"] ) >= { f"{J1}.A4", f"{U1}.3", f"{CIN}.1" }
-    assert f"{D1}.2" in netlist["nets"]["LED_A"]
+    nets = netlist["nets"]
+    assert set( nets.get( "VBUS", [] ) ) >= { f"{J1}.A4", f"{U1}.3", f"{CIN}.1" }, nets
+
+    # Local labels name the net with its sheet path
+    assert f"{D1}.2" in nets.get( "/LED_A", [] ), nets
 
     erc = server.run_erc()
     assert erc["errors"] == 0, erc["violations"]

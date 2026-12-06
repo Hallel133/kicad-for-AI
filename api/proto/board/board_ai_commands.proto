@@ -112,6 +112,57 @@ message AutoplaceFootprintsResponse
   string message = 3;
 }
 
+// The placement wanted for one footprint; unset fields are left as they are
+message FootprintPlacement
+{
+  // Reference designator, e.g. "U1"
+  string reference = 1;
+
+  // Position of the footprint anchor
+  optional kiapi.common.types.Vector2 position = 2;
+
+  // Orientation, counter-clockwise
+  optional kiapi.common.types.Angle orientation = 3;
+
+  // BL_F_Cu or BL_B_Cu; a footprint on the other side is flipped
+  optional kiapi.board.types.BoardLayer layer = 4;
+
+  optional kiapi.common.types.LockedState locked = 5;
+}
+
+/**
+ * Moves, rotates and flips footprints the way the board editor does, so pads, graphics and fields follow the
+ * footprint.  Placing a locked footprint is allowed: the request names it explicitly.
+ * Returns PlaceFootprintsResponse.
+ */
+message PlaceFootprints
+{
+  kiapi.common.types.DocumentSpecifier board = 1;
+
+  repeated FootprintPlacement placements = 2;
+}
+
+message FootprintPlacementResult
+{
+  string reference = 1;
+  bool ok = 2;
+
+  // Why the footprint was not placed, when ok is false
+  string error = 3;
+
+  kiapi.common.types.Vector2 position = 4;
+  kiapi.common.types.Angle orientation = 5;
+  kiapi.board.types.BoardLayer layer = 6;
+
+  // Bounding box of the footprint as placed, without fields
+  kiapi.common.types.Box2 bounding_box = 7;
+}
+
+message PlaceFootprintsResponse
+{
+  repeated FootprintPlacementResult results = 1;
+}
+
 /**
  * Sets the copper layer count and total board thickness, rebuilding a default stackup.
  * Content on removed copper layers is deleted.  Returns SetBoardStackupBasicResponse.

@@ -3475,6 +3475,13 @@ HANDLER_RESULT<PlaceFromLibraryResponse> API_HANDLER_SCH::handlePlaceSymbolFromL
     SYMBOL_LIBRARY_ADAPTER* adapter = PROJECT_SCH::SymbolLibAdapter( &project() );
     LIB_SYMBOL* libSymbol = nullptr;
 
+    // A headless server has nothing that starts the library load, and the adapter only serves loaded libraries
+    if( !adapter->IsLibraryLoaded( libId.GetLibNickname() ) )
+    {
+        adapter->AsyncLoad();
+        adapter->BlockUntilLoaded();
+    }
+
     try
     {
         libSymbol = adapter->LoadSymbol( libId );
@@ -3558,7 +3565,10 @@ HANDLER_RESULT<PlaceFromLibraryResponse> API_HANDLER_SCH::handlePlaceSymbolFromL
     {
         SCH_REFERENCE      newReference( symbol.get(), targetPath );
         SCH_REFERENCE_LIST existingRefs;
-        hierarchy.GetSymbols( existingRefs, SYMBOL_FILTER_NON_POWER );
+
+        // Include power symbols, as the interactive placement does, so a new power symbol or flag gets a free
+        // reference instead of repeating #PWR01
+        hierarchy.GetSymbols( existingRefs, SYMBOL_FILTER_ALL );
 
         bool annotate = newReference.AlwaysAnnotate();
 

@@ -26,6 +26,8 @@
 
 #include "api_e2e_utils.h"
 
+#include <cmath>
+
 #include <wx/filename.h>
 
 #include <api/board/board_ai_commands.pb.h>
@@ -389,6 +391,86 @@ BOOST_FIXTURE_TEST_CASE( SpreadFootprintsMovesThemOffBoard, API_AI_FIXTURE )
     wxString                                            error;
     BOOST_REQUIRE_MESSAGE( Send( Client(), request, &response, &error ), error );
     BOOST_CHECK( response.completed() );
+}
+
+
+/// Reads the first footprint of the board, with the distance from its anchor to its first pad
+static bool firstFootprint( API_AI_FIXTURE& aFixture, const DocumentSpecifier& aBoard,
+                            kiapi::board::types::FootprintInstance* aFootprint, double* aPadDistance )
+{
+    kiapi::common::commands::GetItems request;
+    *request.mutable_header()->mutable_document() = aBoard;
+    request.add_types( kiapi::common::types::KOT_PCB_FOOTPRINT );
+
+    kiapi::common::commands::GetItemsResponse response;
+    wxString                                  error;
+
+    if( !Send( aFixture.Client(), request, &response, &error ) || response.items_size() == 0 )
+        return false;
+
+    if( !response.items( 0 ).UnpackTo( aFootprint ) )
+        return false;
+
+    for( const google::protobuf::Any& any : aFootprint->definition().items() )
+    {
+        kiapi::board::types::Pad pad;
+
+        if( any.UnpackTo( &pad ) )
+        {
+            double dx = double( pad.position().x_nm() - aFootprint->position().x_nm() );
+            double dy = double( pad.position().y_nm() - aFootprint->position().y_nm() );
+            *aPadDistance = std::hypot( dx, dy );
+            return true;
+        }
+    }
+
+    return false;
+}
+
+
+BOOST_FIXTURE_TEST_CASE( PlaceFootprintsMovesPadsWithTheFootprint, API_AI_FIXTURE )
+{
+    BOOST_REQUIRE_MESSAGE( Start(), LastError() );
+
+    DocumentSpecifier board;
+    BOOST_REQUIRE_MESSAGE( OpenBasicProject( nullptr, &board ), LastError() );
+
+    kiapi::board::types::FootprintInstance before;
+    double                                 distanceBefore = 0;
+    BOOST_REQUIRE( firstFootprint( *this, board, &before, &distanceBefore ) );
+
+    int64_t x = before.position().x_nm() + 5000000;
+    int64_t y = before.position().y_nm() + 3000000;
+
+    kiapi::board::commands::PlaceFootprints request;
+    *request.mutable_board() = board;
+
+    kiapi::board::commands::FootprintPlacement* placement = request.add_placements();
+    placement->set_reference( before.reference_field().text().text() );
+    placement->mutable_position()->set_x_nm( x );
+    placement->mutable_position()->set_y_nm( y );
+    placement->mutable_orientation()->set_value_degrees( before.orientation().value_degrees() + 90 );
+
+    kiapi::board::commands::PlaceFootprintsResponse response;
+    wxString                                        error;
+    BOOST_REQUIRE_MESSAGE( Send( Client(), request, &response, &error ), error );
+    BOOST_REQUIRE_EQUAL( response.results_size(), 1 );
+    BOOST_REQUIRE_MESSAGE( response.results( 0 ).ok(), response.results( 0 ).error() );
+
+    kiapi::board::types::FootprintInstance after;
+    double                                 distanceAfter = 0;
+    BOOST_REQUIRE( firstFootprint( *this, board, &after, &distanceAfter ) );
+
+    BOOST_CHECK_EQUAL( after.position().x_nm(), x );
+    BOOST_CHECK_EQUAL( after.position().y_nm(), y );
+
+    // The pads moved with the footprint, so the first pad is as far from the anchor as before
+    BOOST_CHECK_CLOSE( distanceAfter + 1, distanceBefore + 1, 0.01 );
+
+    // An unknown reference is reported per placement, not as a failed request
+    request.mutable_placements( 0 )->set_reference( "NOPE99" );
+    BOOST_REQUIRE_MESSAGE( Send( Client(), request, &response, &error ), error );
+    BOOST_CHECK( !response.results( 0 ).ok() );
 }
 
 

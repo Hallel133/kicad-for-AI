@@ -24,6 +24,7 @@
  */
 
 #include <api/api_handler_pcb.h>
+#include <api/api_enums.h>
 #include <api/api_utils.h>
 
 #include <autorouter/ar_autoplacer.h>
@@ -219,6 +220,76 @@ API_HANDLER_PCB::handleAutoplaceFootprints( const HANDLER_CONTEXT<AutoplaceFootp
     }
 
     response.set_placed( static_cast<int>( footprints.size() ) );
+
+    if( !m_activeClients.contains( aCtx.ClientName ) )
+        pushCurrentCommit( aCtx.ClientName, _( "Placed footprints via API" ) );
+
+    return response;
+}
+
+
+HANDLER_RESULT<PlaceFootprintsResponse>
+API_HANDLER_PCB::handlePlaceFootprints( const HANDLER_CONTEXT<PlaceFootprints>& aCtx )
+{
+    if( HANDLER_RESULT<bool> validation = validateDocument( aCtx.Request.board() ); !validation )
+        return tl::unexpected( validation.error() );
+
+    if( std::optional<ApiResponseStatus> busy = checkForBusy() )
+        return tl::unexpected( *busy );
+
+    BOARD*                  brd = board();
+    BOARD_COMMIT*           commit = static_cast<BOARD_COMMIT*>( getCurrentCommit( aCtx.ClientName ) );
+    PlaceFootprintsResponse response;
+
+    for( const FootprintPlacement& placement : aCtx.Request.placements() )
+    {
+        FootprintPlacementResult* result = response.add_results();
+        result->set_reference( placement.reference() );
+
+        FOOTPRINT* fp = brd->FindFootprintByReference( wxString::FromUTF8( placement.reference() ) );
+
+        if( !fp )
+        {
+            result->set_ok( false );
+            result->set_error( fmt::format( "footprint {} not found", placement.reference() ) );
+            continue;
+        }
+
+        PCB_LAYER_ID side = fp->GetLayer();
+
+        if( placement.has_layer() )
+        {
+            side = FromProtoEnum<PCB_LAYER_ID, kiapi::board::types::BoardLayer>( placement.layer() );
+
+            if( side != F_Cu && side != B_Cu )
+            {
+                result->set_ok( false );
+                result->set_error( "layer must be F_Cu or B_Cu" );
+                continue;
+            }
+        }
+
+        commit->Modify( fp );
+
+        // Flip about the anchor first, so the requested position and orientation apply to the final side
+        if( side != fp->GetLayer() )
+            fp->Flip( fp->GetPosition(), FLIP_DIRECTION::LEFT_RIGHT );
+
+        if( placement.has_orientation() )
+            fp->SetOrientation( EDA_ANGLE( placement.orientation().value_degrees(), DEGREES_T ) );
+
+        if( placement.has_position() )
+            fp->SetPosition( UnpackVector2( placement.position() ) );
+
+        if( placement.has_locked() )
+            fp->SetLocked( placement.locked() == kiapi::common::types::LS_LOCKED );
+
+        result->set_ok( true );
+        PackVector2( *result->mutable_position(), fp->GetPosition() );
+        result->mutable_orientation()->set_value_degrees( fp->GetOrientation().AsDegrees() );
+        result->set_layer( ToProtoEnum<PCB_LAYER_ID, kiapi::board::types::BoardLayer>( fp->GetLayer() ) );
+        PackBox2( *result->mutable_bounding_box(), fp->GetBoundingBox( false ) );
+    }
 
     if( !m_activeClients.contains( aCtx.ClientName ) )
         pushCurrentCommit( aCtx.ClientName, _( "Placed footprints via API" ) );
