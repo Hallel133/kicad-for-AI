@@ -45,19 +45,25 @@ provided: `kicad://docs/agent-guide` and `kicad://project/status`.
 
 ## Running it
 
+Releases are on the GitHub [Releases](https://github.com/Hallel133/kicad-for-AI/releases) page: a signed and
+notarized `KiCad.app` for Apple Silicon, the server as a wheel, and a multi-arch Docker image.
+
 ### Docker (Linux, and macOS through Docker Desktop)
 
 ```bash
-docker build -f ai/docker/Dockerfile -t kicad-for-ai-mcp .
+docker pull ghcr.io/hallel133/kicad-for-ai-mcp:latest
 ```
+
+Or build it yourself: `docker build -f ai/docker/Dockerfile -t kicad-for-ai-mcp .` from the repository root.
 
 The image contains the KiCad fork, the KiCad symbol and footprint libraries, Java with Freerouting, and the
 server. Projects live in the mounted `/work` folder. Use paths such as `/work/my_board` in tool calls.
 
 ### Native
 
-1. Build this fork, or download the macOS artifact from the `kicad-mcp macOS build` workflow.
-2. Install the server:
+1. On macOS, unzip the release's `kicad-for-ai-<version>-macos-arm64.zip` and move the `KiCad-AI` folder to
+   `/Applications`. It installs next to a regular KiCad without touching it. Elsewhere, build this fork.
+2. Install the server: `pipx install <wheel URL from the release>`, or from a checkout:
 
    ```bash
    cd ai && pip install grpcio-tools && python -m kicad_mcp.proto_gen && pip install .
@@ -67,7 +73,7 @@ server. Projects live in the mounted `/work` folder. Use paths such as `/work/my
 
    | Variable | Meaning |
    |---|---|
-   | `KICAD_CLI` | Path to this fork's `kicad-cli`. Required, because a stock KiCad 9/10 `kicad-cli` has no `api-server`. |
+   | `KICAD_CLI` | Path to this fork's `kicad-cli`. Found by itself at `/Applications/KiCad-AI/KiCad.app`; a stock KiCad 9/10 `kicad-cli` has no `api-server`. |
    | `KICAD10_SYMBOL_DIR`, `KICAD10_FOOTPRINT_DIR` | Library folders. Defaults to the KiCad.app libraries on macOS. |
    | `FREEROUTING_JAR` | Path to `freerouting.jar` (Java 21). Only needed for `autoroute`. |
    | `KICAD_MCP_CACHE` | Where the library index is kept (default `~/.cache/kicad-mcp`). |
@@ -77,7 +83,7 @@ server. Projects live in the mounted `/work` folder. Use paths such as `/work/my
 **Claude Code**
 
 ```bash
-claude mcp add kicad -- docker run -i --rm -v "$HOME/pcb:/work" kicad-for-ai-mcp
+claude mcp add kicad -- docker run -i --rm -v "$HOME/pcb:/work" ghcr.io/hallel133/kicad-for-ai-mcp
 ```
 
 or, native:
@@ -93,7 +99,7 @@ claude mcp add kicad --env KICAD_CLI=/opt/kicad-ai/bin/kicad-cli -- kicad-mcp
   "mcpServers": {
     "kicad": {
       "command": "docker",
-      "args": ["run", "-i", "--rm", "-v", "/Users/you/pcb:/work", "kicad-for-ai-mcp"]
+      "args": ["run", "-i", "--rm", "-v", "/Users/you/pcb:/work", "ghcr.io/hallel133/kicad-for-ai-mcp"]
     }
   }
 }
@@ -131,6 +137,29 @@ python3 tests/mcp_handshake.py kicad-mcp                 # MCP stdio handshake
 ```
 
 The C++ commands have Boost tests in `qa/tests/api/test_api_ai_commands.cpp`. They run as part of `qa_api`.
+
+## Making a release
+
+1. Set `version` in `ai/pyproject.toml`, commit, and push a tag `mcp-v<version>`, e.g. `mcp-v0.1.0`.
+2. The `kicad-mcp release` workflow builds the wheel, the amd64 and arm64 images and the macOS app, tests
+   each, signs and notarizes the app, pushes `ghcr.io/hallel133/kicad-for-ai-mcp:<version>` and `:latest`,
+   and creates the GitHub Release with checksums.
+
+Pushes to `claude/**` branches that change the release files run the same workflow as a dry run, with
+nothing published and the app left unsigned.
+
+Signing uses these repository secrets (Settings, Secrets and variables, Actions):
+
+| Secret | Value |
+|---|---|
+| `MACOS_CERTIFICATE_P12_BASE64` | "Developer ID Application" certificate with its private key, exported as .p12, then `base64 -i cert.p12` |
+| `MACOS_CERTIFICATE_PASSWORD` | Password of the .p12 |
+| `MACOS_SIGNING_IDENTITY` | Certificate name, e.g. `Developer ID Application: Jane Doe (AB12CD34EF)` (`security find-identity -v -p codesigning`) |
+| `APPLE_ID` | Apple ID e-mail of the developer account |
+| `APPLE_APP_SPECIFIC_PASSWORD` | App-specific password from account.apple.com, used by `notarytool` |
+| `APPLE_TEAM_ID` | 10-character team ID |
+
+A tag without these secrets fails rather than publishing an unsigned app.
 
 ## Licence
 

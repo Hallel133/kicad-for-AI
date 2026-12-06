@@ -74,9 +74,10 @@ ARG FREEROUTING_VERSION=2.1.0
 ARG FREEROUTING_SHA256=2c07d58f75dac03782664081e7a58b41c25400d871a9fcf166a2ea6fe60d5def
 
 COPY --from=build /opt/kicad-ai /opt/kicad-ai
+# libatomic1 is needed by the arm64 build of pynng
 RUN apt-get update \
     && xargs -a /opt/kicad-ai/runtime-packages.txt apt-get install -y --no-install-recommends \
-    && apt-get install -y --no-install-recommends python3 openjdk-21-jre-headless curl ca-certificates \
+    && apt-get install -y --no-install-recommends python3 libatomic1 openjdk-21-jre-headless curl ca-certificates \
         fonts-dejavu-core \
     && curl -fsSL -o /opt/freerouting.jar \
         "https://github.com/freerouting/freerouting/releases/download/v${FREEROUTING_VERSION}/freerouting-${FREEROUTING_VERSION}.jar" \
