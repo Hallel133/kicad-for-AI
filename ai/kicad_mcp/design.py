@@ -733,7 +733,32 @@ class Design:
                 "pads": pads,
             } )
 
+        self._add_bboxes( self.pcb, out )
         return sorted( out, key=lambda f: _natural( f["reference"] ) )
+
+    def _add_bboxes( self, doc, items: list[dict] ) -> None:
+        """Add each item's bounding box (without its texts) as bbox_mm: {min, max, size}."""
+        if not items:
+            return
+
+        req = ecmd.GetBoundingBox( items=[ types.KIID( value=i["id"] ) for i in items ], mode=ecmd.BBM_ITEM_ONLY )
+        req.header.document.CopyFrom( doc )
+
+        try:
+            resp = self.call( req, ecmd.GetBoundingBoxResponse )
+        except ApiError:
+            return
+
+        boxes = { kid.value: box for kid, box in zip( resp.items, resp.boxes ) }
+
+        for item in items:
+            box = boxes.get( item["id"] )
+
+            if box is not None:
+                x, y = mm( box.position.x_nm ), mm( box.position.y_nm )
+                w, h = mm( box.size.x_nm ), mm( box.size.y_nm )
+                item["bbox_mm"] = { "min": [ x, y ], "max": [ round( x + w, 4 ), round( y + h, 4 ) ],
+                                    "size": [ w, h ] }
 
     def _footprint( self, reference: str ) -> btypes.FootprintInstance:
         for any_item in self._get_items( self.pcb, [ enums.KOT_PCB_FOOTPRINT ] ):

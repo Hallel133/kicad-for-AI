@@ -45,7 +45,7 @@ def symbol_rows( directory: pathlib.Path | None ) -> list[tuple[str, pathlib.Pat
     if directory is None:
         return []
 
-    libs = sorted( list( directory.glob( "*.kicad_symdir" ) ) + list( directory.glob( "*.kicad_sym" ) ) )
+    libs = sorted( directory.glob( "*.kicad_symdir" ) ) + sorted( directory.glob( "*.kicad_sym" ) )
     seen = set()
     rows = []
 
@@ -55,7 +55,7 @@ def symbol_rows( directory: pathlib.Path | None ) -> list[tuple[str, pathlib.Pat
             seen.add( lib.stem )
             rows.append( ( lib.stem, lib ) )
 
-    return rows
+    return sorted( rows )
 
 
 def footprint_rows( directory: pathlib.Path | None ) -> list[tuple[str, pathlib.Path]]:

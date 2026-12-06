@@ -184,3 +184,48 @@ def test_tool_without_project_reports_readable_error():
 
     with pytest.raises( ToolError, match="no project is open" ):
         server.list_symbols()
+
+
+# ---------------------------------------------------------------------- routing strategies and environment
+
+def test_route_strategies_escalate():
+    conn = { "from_at": [ 0.0, 0.0 ], "to_at": [ 10.0, 0.0 ] }
+    attempts = list( design.Design._route_strategies( None, conn, allow_vias=True, shove=True ) )
+
+    assert attempts[0] == {}
+    assert attempts[1] == { "layer": "B.Cu" }
+    assert attempts[2] == { "shove": True }
+
+    via_attempt = attempts[3]
+    ( ax, ay, alayer ), ( bx, by, blayer ) = via_attempt["waypoints"]
+    assert ( alayer, blayer ) == ( "B.Cu", "F.Cu" )
+    assert 0 < ax < bx < 10 and ay == by == 0
+
+    # Without vias only the single-layer attempts remain
+    assert len( list( design.Design._route_strategies( None, conn, allow_vias=False, shove=False ) ) ) == 2
+
+
+def test_private_config_has_library_tables( tmp_path, monkeypatch ):
+    from kicad_mcp import kicadenv, libindex
+
+    symbols = tmp_path / "symbols"
+    footprints = tmp_path / "footprints"
+    ( symbols / "Device.kicad_symdir" ).mkdir( parents=True )
+    ( symbols / "Device.kicad_sym" ).write_text( "(kicad_symbol_lib)" )
+    ( symbols / "power.kicad_sym" ).write_text( "(kicad_symbol_lib)" )
+    ( footprints / "Resistor_SMD.pretty" ).mkdir( parents=True )
+
+    monkeypatch.setenv( "KICAD_MCP_CACHE", str( tmp_path / "cache" ) )
+    monkeypatch.delenv( "KICAD_CONFIG_HOME", raising=False )
+    monkeypatch.setattr( libindex, "symbol_dir", lambda: symbols )
+    monkeypatch.setattr( libindex, "footprint_dir", lambda: footprints )
+
+    env = kicadenv.prepare( "/nonexistent/kicad-cli" )
+    home = tmp_path / "cache" / "kicad-config"
+    assert env["KICAD_CONFIG_HOME"] == str( home )
+    assert env["KICAD10_SYMBOL_DIR"] == str( symbols )
+
+    table = ( home / "10.99" / "sym-lib-table" ).read_text()
+    assert table.count( "(lib " ) == 2
+    assert "Device.kicad_symdir" in table and "Device.kicad_sym\"" not in table
+    assert "Resistor_SMD.pretty" in ( home / "9.0" / "fp-lib-table" ).read_text()

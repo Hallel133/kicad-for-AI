@@ -29,6 +29,7 @@
 #include <wx/filename.h>
 
 #include <api/board/board_ai_commands.pb.h>
+#include <api/board/board_types.pb.h>
 #include <api/schematic/schematic_ai_commands.pb.h>
 
 
@@ -420,6 +421,103 @@ BOOST_FIXTURE_TEST_CASE( PasteTrackOnExistingNet, API_AI_FIXTURE )
     kiapi::common::ApiStatusCode status = kiapi::common::AS_OK;
     BOOST_CHECK( !Send( Client(), paste, &created, &error, &status ) );
     BOOST_CHECK( status == kiapi::common::AS_BAD_REQUEST );
+}
+
+
+BOOST_FIXTURE_TEST_CASE( RouteConnectionRoutesARatsnestLine, API_AI_FIXTURE )
+{
+    BOOST_REQUIRE_MESSAGE( Start(), LastError() );
+
+    DocumentSpecifier board;
+    BOOST_REQUIRE_MESSAGE( OpenBasicProject( nullptr, &board ), LastError() );
+
+    // Remove all tracks so there is something to route
+    kiapi::common::commands::GetItems getTracks;
+    *getTracks.mutable_header()->mutable_document() = board;
+    getTracks.add_types( kiapi::common::types::KOT_PCB_TRACE );
+
+    kiapi::common::commands::GetItemsResponse tracks;
+    wxString                                  error;
+    BOOST_REQUIRE_MESSAGE( Send( Client(), getTracks, &tracks, &error ), error );
+
+    if( tracks.items_size() > 0 )
+    {
+        kiapi::common::commands::DeleteItems del;
+        *del.mutable_header()->mutable_document() = board;
+
+        for( const google::protobuf::Any& any : tracks.items() )
+        {
+            kiapi::board::types::Track track;
+
+            if( any.UnpackTo( &track ) )
+                *del.add_item_ids() = track.id();
+        }
+
+        kiapi::common::commands::DeleteItemsResponse deleted;
+        BOOST_REQUIRE_MESSAGE( Send( Client(), del, &deleted, &error ), error );
+    }
+
+    kiapi::board::commands::GetRatsnest ratsnestRequest;
+    *ratsnestRequest.mutable_board() = board;
+
+    kiapi::board::commands::RatsnestResponse before;
+    BOOST_REQUIRE_MESSAGE( Send( Client(), ratsnestRequest, &before, &error ), error );
+
+    // Find a pad-to-pad connection
+    const kiapi::board::commands::UnroutedConnection* target = nullptr;
+
+    for( const auto& connection : before.connections() )
+    {
+        if( !connection.from().reference().empty() && !connection.to().reference().empty() )
+        {
+            target = &connection;
+            break;
+        }
+    }
+
+    if( !target )
+    {
+        BOOST_TEST_MESSAGE( "fixture has no pad-to-pad ratsnest line; skipping" );
+        return;
+    }
+
+    kiapi::board::commands::RouteConnection route;
+    *route.mutable_board() = board;
+    *route.mutable_start()->mutable_pad() = target->from();
+    *route.mutable_end()->mutable_pad() = target->to();
+    route.set_avoid_mode( kiapi::board::commands::RAM_SHOVE );
+
+    kiapi::board::commands::RouteConnectionResponse routed;
+    BOOST_REQUIRE_MESSAGE( Send( Client(), route, &routed, &error ), error );
+
+    if( routed.completed() )
+    {
+        BOOST_CHECK_GT( routed.created_items_size(), 0 );
+        BOOST_CHECK_GT( routed.length().value_nm(), 0 );
+
+        kiapi::board::commands::RatsnestResponse after;
+        BOOST_REQUIRE_MESSAGE( Send( Client(), ratsnestRequest, &after, &error ), error );
+        BOOST_CHECK_LT( after.total_unrouted(), before.total_unrouted() );
+    }
+    else
+    {
+        // A blocked route must leave the board untouched and say why
+        BOOST_CHECK_EQUAL( routed.created_items_size(), 0 );
+        BOOST_CHECK( !routed.message().empty() );
+    }
+
+    // Pads of different nets are refused
+    for( const auto& connection : before.connections() )
+    {
+        if( connection.net() != target->net() && !connection.from().reference().empty() )
+        {
+            *route.mutable_end()->mutable_pad() = connection.from();
+            kiapi::common::ApiStatusCode status = kiapi::common::AS_OK;
+            BOOST_CHECK( !Send( Client(), route, &routed, &error, &status ) );
+            BOOST_CHECK( status == kiapi::common::AS_BAD_REQUEST );
+            break;
+        }
+    }
 }
 
 
