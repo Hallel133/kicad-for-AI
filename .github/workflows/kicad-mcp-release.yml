@@ -171,7 +171,9 @@ jobs:
 
   macos:
     needs: [ version, wheel ]
-    runs-on: macos-latest
+    # Homebrew bottles target the runner's macOS, which makes it the app's minimum version: use the oldest
+    # supported runner
+    runs-on: macos-15
     timeout-minutes: 355
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -200,6 +202,7 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_JOB_POOLS="link=1" -DCMAKE_JOB_POOL_LINK=link \
             -DCMAKE_PREFIX_PATH="$( brew --prefix )" \
+            -DSQLite3_ROOT="$( brew --prefix sqlite )" \
             -DCMAKE_INSTALL_PREFIX="$PWD/dist" \
             -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_SPICE_QA=OFF -DKICAD_SIGNAL_INTEGRITY=OFF \
             -DKICAD_UPDATE_CHECK=OFF -DKICAD_BUILD_I18N=OFF -DKICAD_INSTALL_DEMOS=OFF \
