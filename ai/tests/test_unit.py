@@ -196,13 +196,20 @@ def test_route_strategies_escalate():
     assert attempts[1] == { "layer": "B.Cu" }
     assert attempts[2] == { "shove": True }
 
-    via_attempt = attempts[3]
+    # Doglegs step out sideways from both ends, on the same layer
+    doglegs = [ a for a in attempts if a.get( "waypoints" ) and len( a["waypoints"][0] ) == 2 ]
+    assert len( doglegs ) == 4
+    ( ax, ay ), ( bx, by ) = doglegs[0]["waypoints"]
+    assert ( ax, bx ) == ( 0.0, 10.0 ) and ay == by != 0
+
+    via_attempt = next( a for a in attempts if a.get( "waypoints" ) and len( a["waypoints"][0] ) == 3 )
     ( ax, ay, alayer ), ( bx, by, blayer ) = via_attempt["waypoints"]
     assert ( alayer, blayer ) == ( "B.Cu", "F.Cu" )
     assert 0 < ax < bx < 10 and ay == by == 0
 
     # Without vias only the single-layer attempts remain
-    assert len( list( design.Design._route_strategies( None, conn, allow_vias=False, shove=False ) ) ) == 2
+    single = list( design.Design._route_strategies( None, conn, allow_vias=False, shove=False ) )
+    assert len( single ) == 6 and not any( len( wp ) == 3 for a in single for wp in a.get( "waypoints", [] ) )
 
 
 def test_private_config_has_library_tables( tmp_path, monkeypatch ):

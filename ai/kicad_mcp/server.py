@@ -361,7 +361,7 @@ def get_ratsnest( nets: list[str] | None = None, limit: int = 200 ) -> dict:
 def route_connection( start: str | Point, end: str | Point, layer: str | None = None,
                       waypoints: list[list[float | str]] | None = None, width: Mm | None = None,
                       via_diameter: Mm | None = None, via_drill: Mm | None = None, shove: bool = False,
-                      allow_partial: bool = False ) -> dict:
+                      allow_partial: bool = False, end_with_via: bool = False ) -> dict:
     """Route one connection with KiCad's interactive router. This is the main routing tool.
 
     *start*/*end* are pads ('U1.3', 'C4.1') or [x, y] points on existing copper of the same net (track, via).
@@ -370,9 +370,11 @@ def route_connection( start: str | Point, end: str | Point, layer: str | None = 
     one puts a via there and continues on that layer. shove=True pushes other tracks aside instead of walking
     around them. When the end cannot be reached nothing is changed (unless allow_partial) and the result tells
     where it got stuck and what blocks it, so you can add a waypoint or a layer change and try again.
+    end_with_via=True ends at the [x, y] *end* point with a through via instead of on copper there: use it to fan a
+    pad out to a ground or power pour on the other layer.
     """
     return STATE.require().route_connection( start, end, layer, waypoints, width, via_diameter, via_drill, shove,
-                                             allow_partial )
+                                             allow_partial, end_with_via )
 
 
 @tool()
@@ -380,8 +382,10 @@ def route_nets( nets: list[str] | None = None, skip_nets: list[str] | None = Non
                 allow_vias: bool = True, shove: bool = True ) -> dict:
     """Route every unrouted connection (or those of *nets*) shortest-first with the interactive router.
 
-    Each connection is tried directly, then on B.Cu, then shoving, then dropping to B.Cu through vias near both
-    ends. Skip nets that a copper pour will connect (e.g. skip_nets=['GND'] with a GND zone). Returns what was
+    Each connection is tried directly, then on B.Cu, then shoving, then with sideways doglegs, then dropping to B.Cu
+    through vias near both ends. A route only counts when the ratsnest shrinks. For a net with a pour, an island
+    gets a stitching via and a pad that cannot reach the pour gets a fanout track to a via. Skip nets that a
+    copper pour will connect (e.g. skip_nets=['GND'] with a GND zone) on the first pass. Returns what was
     routed and, for each failure, where it got stuck and what blocks it - route those with route_connection.
     Route critical nets (power, high-speed, sensitive analog) yourself first.
     """

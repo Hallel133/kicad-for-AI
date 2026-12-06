@@ -242,6 +242,10 @@ message RouteConnection
 
   // Keep the part of the route that was placed even when the end could not be reached
   bool allow_partial = 10;
+
+  // Finish at the end position with a through via instead of on an item there, e.g. to fan a pad out to a
+  // ground pour on the other layer.  The end must be a position.
+  bool end_with_via = 11;
 }
 
 message RouteConnectionResponse

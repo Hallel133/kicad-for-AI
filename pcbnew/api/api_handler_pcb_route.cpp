@@ -320,7 +320,25 @@ API_HANDLER_PCB::handleRouteConnection( const HANDLER_CONTEXT<RouteConnection>& 
     if( !net || iface.GetNetCode( net ) <= 0 )
         return tl::unexpected( routeError( AS_BAD_REQUEST, "the start item has no net" ) );
 
-    std::optional<RESOLVED_ENDPOINT> end = resolveEndpoint( brd, router, aCtx.Request.end(), net, &error );
+    bool viaEnd = aCtx.Request.end_with_via();
+
+    if( viaEnd && !aCtx.Request.end().has_position() )
+        return tl::unexpected( routeError( AS_BAD_REQUEST, "end_with_via needs the end as a position" ) );
+
+    // A via end needs no copper at the end position, so it is a free point with no item
+    std::optional<RESOLVED_ENDPOINT> end;
+
+    if( viaEnd )
+    {
+        end = RESOLVED_ENDPOINT();
+        end->position = UnpackVector2( aCtx.Request.end().position() );
+        end->describe = wxString::Format( wxS( "a via at (%.3f, %.3f) mm" ), pcbIUScale.IUTomm( end->position.x ),
+                                          pcbIUScale.IUTomm( end->position.y ) );
+    }
+    else
+    {
+        end = resolveEndpoint( brd, router, aCtx.Request.end(), net, &error );
+    }
 
     if( !end )
     {
@@ -340,7 +358,7 @@ API_HANDLER_PCB::handleRouteConnection( const HANDLER_CONTEXT<RouteConnection>& 
         return tl::unexpected( routeError( AS_BAD_REQUEST, "end: " + error ) );
     }
 
-    if( end->item->Net() != net )
+    if( end->item && end->item->Net() != net )
     {
         return tl::unexpected( routeError( AS_BAD_REQUEST,
                                            fmt::format( "{} is not on net {}", end->describe.ToStdString(),
@@ -359,6 +377,23 @@ API_HANDLER_PCB::handleRouteConnection( const HANDLER_CONTEXT<RouteConnection>& 
         return tl::unexpected( routeError( AS_BAD_REQUEST, "layer is not an enabled copper layer" ) );
 
     int pnsStartLayer = iface.GetPNSLayerFromBoardLayer( startLayer );
+
+    // A track started on a layer the start item is not on would only touch it, without connecting
+    if( !start->item->Layers().Overlaps( pnsStartLayer ) )
+    {
+        return tl::unexpected( routeError( AS_BAD_REQUEST,
+                                           fmt::format( "{} is not on {}; start on its own layer and change "
+                                                        "layers with a waypoint",
+                                                        start->describe.ToStdString(),
+                                                        brd->GetLayerName( startLayer ).ToStdString() ) ) );
+    }
+
+    if( start->item == end->item )
+    {
+        return tl::unexpected( routeError( AS_BAD_REQUEST,
+                                           fmt::format( "start and end are both {}",
+                                                        start->describe.ToStdString() ) ) );
+    }
 
     PNS::SIZES_SETTINGS sizes( router.Sizes() );
     iface.SetStartLayerFromPCBNew( startLayer );
@@ -454,7 +489,30 @@ API_HANDLER_PCB::handleRouteConnection( const HANDLER_CONTEXT<RouteConnection>& 
         }
     }
 
-    if( !blocked && !moveTo( end->position, end->item ) )
+    if( !blocked && viaEnd )
+    {
+        // Route to the point, then turn the end into a via
+        if( !moveTo( end->position, nullptr ) )
+        {
+            blocked = true;
+        }
+        else
+        {
+            if( !router.IsPlacingVia() )
+                router.ToggleViaPlacement();
+
+            if( !moveTo( end->position, nullptr ) )
+            {
+                response.set_message( "no room for a via at the end" );
+                blocked = true;
+            }
+        }
+    }
+    // Reaching the end point is not enough: the head must also be on a layer of the end item, or the track
+    // would stop on top of it without connecting
+    else if( !blocked
+             && ( !moveTo( end->position, end->item )
+                  || !end->item->Layers().Overlaps( router.GetCurrentLayer() ) ) )
     {
         blocked = true;
 
@@ -502,7 +560,7 @@ API_HANDLER_PCB::handleRouteConnection( const HANDLER_CONTEXT<RouteConnection>& 
     }
     else
     {
-        router.FixRoute( end->position, end->item, true, false );
+        router.FixRoute( end->position, viaEnd ? nullptr : end->item, true, false );
     }
 
     router.CommitRouting();

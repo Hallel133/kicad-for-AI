@@ -853,12 +853,18 @@ class Design:
 
     def _route_once( self, start, end, layer: str | None = None, waypoints: list | None = None,
                      width: float | None = None, via_diameter: float | None = None, via_drill: float | None = None,
-                     shove: bool = False, allow_partial: bool = False ) -> dict:
+                     shove: bool = False, allow_partial: bool = False, end_with_via: bool = False ) -> dict:
         req = bai.RouteConnection( avoid_mode=bai.RAM_SHOVE if shove else bai.RAM_WALKAROUND,
-                                   allow_partial=allow_partial )
+                                   allow_partial=allow_partial, end_with_via=end_with_via )
         req.board.CopyFrom( self.pcb )
         self._endpoint( start, req.start )
-        self._endpoint( end, req.end )
+        if end_with_via:
+            if isinstance( end, str ):
+                raise DesignError( "end_with_via needs the end as an [x, y] point" )
+
+            req.end.position.CopyFrom( vec( float( end[0] ), float( end[1] ) ) )
+        else:
+            self._endpoint( end, req.end )
 
         if layer:
             req.layer = _layer( layer )
@@ -886,11 +892,12 @@ class Design:
 
     def route_connection( self, start, end, layer: str | None = None, waypoints: list | None = None,
                           width: float | None = None, via_diameter: float | None = None,
-                          via_drill: float | None = None, shove: bool = False, allow_partial: bool = False ) -> dict:
+                          via_drill: float | None = None, shove: bool = False, allow_partial: bool = False,
+                          end_with_via: bool = False ) -> dict:
         # Each route is pushed to the board at once (no client commit), so later routes see it
         with self.guard.edit( f"route {start} -> {end}", None, commit=False ):
             result = self._route_once( start, end, layer, waypoints, width, via_diameter, via_drill, shove,
-                                       allow_partial )
+                                       allow_partial, end_with_via )
 
         return result
 
@@ -904,7 +911,8 @@ class Design:
 
         with self.guard.edit( "route nets", None, commit=False ):
             for _ in range( max_connections ):
-                pending = [ c for c in self.ratsnest( nets, limit=10_000 )["connections"]
+                snapshot = self.ratsnest( nets, limit=10_000 )
+                pending = [ c for c in snapshot["connections"]
                             if c["net"] not in skip and f"{c['from']}>{c['to']}" not in failed ]
 
                 if not pending:
@@ -923,9 +931,26 @@ class Design:
                         result = { "completed": False, "message": str( e ), "blocked_by": [] }
 
                     if result["completed"]:
-                        routed.append( { "net": conn["net"], "from": conn["from"], "to": conn["to"],
-                                         "length_mm": result["length_mm"], "vias": result["vias"] } )
-                        break
+                        # A route only counts if the ratsnest shrank; otherwise take its tracks back out
+                        if self.ratsnest( nets )["total_unrouted"] < snapshot["total_unrouted"]:
+                            routed.append( { "net": conn["net"], "from": conn["from"], "to": conn["to"],
+                                             "length_mm": result["length_mm"], "vias": result["vias"] } )
+                            break
+
+                        if result.get( "ids" ):
+                            self._delete( self.pcb, result["ids"] )
+
+                        result = { "completed": False, "blocked_by": [],
+                                   "message": "the route was drawn but did not connect the two items" }
+
+                if not result or not result["completed"]:
+                    fix = self._stitch( conn, snapshot["total_unrouted"], nets ) \
+                          or ( allow_vias and conn["net"] in self._zone_nets()
+                               and self._fanout( conn, snapshot["total_unrouted"], nets, width ) )
+
+                    if fix:
+                        routed.append( { "net": conn["net"], "from": conn["from"], "to": conn["to"], **fix } )
+                        continue
 
                 if not result or not result["completed"]:
                     failed[key] = { "net": conn["net"], "from": conn["from"], "to": conn["to"],
@@ -937,6 +962,77 @@ class Design:
         return { "routed": len( routed ), "routes": routed[:100], "failed": list( failed.values() ),
                  "unrouted_remaining": remaining["total_unrouted"], "per_net": remaining["per_net"] }
 
+    def _stitch( self, conn: dict, unrouted: int, nets: list[str] | None ) -> bool:
+        """Connect a copper pour island with a via at its ratsnest end.
+
+        The router cannot start in a zone fill, but a through via inside the island joins it to the pour on the other
+        layer once the zones are refilled.  The via is kept only if the ratsnest shrinks.
+        """
+        points = [ conn[f"{side}_at"] for side in ( "from", "to" ) if conn[side].startswith( "(" ) ]
+
+        for x, y in points:
+            via = ( f'(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
+                    f'(net {sexpr_str( conn["net"] )}))' )
+            ids = self._paste( via )
+            req = bcmd.RefillZones()
+            req.board.CopyFrom( self.pcb )
+            self.call( req, timeout_ms=600_000 )
+
+            if self.ratsnest( nets )["total_unrouted"] < unrouted:
+                return { "length_mm": 0.0, "vias": 1, "how": "stitching via in a pour island" }
+
+            self._delete( self.pcb, ids )
+
+        return None
+
+    def _zone_nets( self ) -> set[str]:
+        nets = set()
+
+        for any_item in self._get_items( self.pcb, [ enums.KOT_PCB_ZONE ] ):
+            zone = btypes.Zone()
+            any_item.Unpack( zone )
+
+            if zone.copper_settings.HasField( "net" ):
+                nets.add( zone.copper_settings.net.name )
+
+        return nets
+
+    def _fanout( self, conn: dict, unrouted: int, nets: list[str] | None, width: float | None ) -> dict | None:
+        """Join a pad to its net's pour with a short track ending in a via, the way a designer fans out to a plane.
+
+        Tried in eight directions at growing distances; kept only if the ratsnest shrinks after a refill.
+        """
+        for side in ( "from", "to" ):
+            if conn[side].startswith( "(" ):
+                continue
+
+            x, y = conn[f"{side}_at"]
+
+            for distance in ( 1.0, 1.6, 2.5 ):
+                for dx, dy in ( ( 1, 0 ), ( -1, 0 ), ( 0, 1 ), ( 0, -1 ), ( 1, 1 ), ( -1, 1 ), ( 1, -1 ), ( -1, -1 ) ):
+                    scale = distance / ( dx * dx + dy * dy ) ** 0.5
+                    point = [ round( x + dx * scale, 3 ), round( y + dy * scale, 3 ) ]
+
+                    try:
+                        result = self._route_once( conn[side], point, width=width, end_with_via=True )
+                    except ApiError:
+                        continue
+
+                    if not result["completed"]:
+                        continue
+
+                    req = bcmd.RefillZones()
+                    req.board.CopyFrom( self.pcb )
+                    self.call( req, timeout_ms=600_000 )
+
+                    if self.ratsnest( nets )["total_unrouted"] < unrouted:
+                        return { "length_mm": result["length_mm"], "vias": result["vias"],
+                                 "how": f"fanout from {conn[side]} to a via into the pour" }
+
+                    self._delete( self.pcb, result["ids"] )
+
+        return None
+
     def _route_strategies( self, conn: dict, allow_vias: bool, shove: bool ):
         """Attempts for one connection, from simplest to most invasive."""
         yield {}
@@ -945,13 +1041,20 @@ class Design:
         if shove:
             yield { "shove": True }
 
-        if not allow_vias:
-            return
-
         ( x1, y1 ), ( x2, y2 ) = conn["from_at"], conn["to_at"]
         dx, dy = x2 - x1, y2 - y1
         length = max( ( dx * dx + dy * dy ) ** 0.5, 1e-6 )
         ux, uy = dx / length, dy / length
+
+        # Doglegs: step out sideways, run parallel and come back in, which gets around a row of pads between the ends
+        for d in ( 1.5, -1.5, 3.0, -3.0 ):
+            px, py = -uy * d, ux * d
+            yield { "shove": shove, "waypoints": [ [ round( x1 + px, 3 ), round( y1 + py, 3 ) ],
+                                                   [ round( x2 + px, 3 ), round( y2 + py, 3 ) ] ] }
+
+        if not allow_vias:
+            return
+
         offset = min( 1.6, length / 3 )
 
         # Drop to the bottom layer next to each end, sliding the vias sideways if there is no room

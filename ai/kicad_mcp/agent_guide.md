@@ -35,6 +35,9 @@
 - Steer with waypoints: `[x, y]` to pass through a point, `[x, y, "B.Cu"]` to drop through a via there.
 - A blocked route changes nothing and reports `reached` and `blocked_by`; add a waypoint around the obstacle,
   try the other layer, or `shove=True`.
+- Start on a layer the start pad is on; change layers only through a waypoint with a layer.
+- Fan a pad out to a pour on the other layer with `route_connection("U1.4", [x, y], end_with_via=True)`: a short
+  track from the pad to a via at the point.
 - Order: critical nets by hand first (power paths with wider tracks, crystals, USB/high-speed pairs short and
   direct), then `route_nets(skip_nets=["GND"])` for the rest, then GND pours (`add_zone`) on both layers and
   `refill_zones`, then `route_nets()` again for ground pads the pour could not reach.
