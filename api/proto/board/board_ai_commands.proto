@@ -265,3 +265,36 @@ message RouteConnectionResponse
   string message = 6;
   repeated string blocked_by = 7;
 }
+
+
+/**
+ * Places a through via of a net at the nearest spot to a position where it collides with nothing, as checked by
+ * the interactive router.  Used for stitching copper pours and pour islands together.
+ * Returns PlaceStitchingViaResponse.
+ */
+message PlaceStitchingVia
+{
+  kiapi.common.types.DocumentSpecifier board = 1;
+
+  string net = 2;
+
+  kiapi.common.types.Vector2 position = 3;
+
+  // How far from the position the via may go; default 1 mm
+  optional kiapi.common.types.Distance search_radius = 4;
+
+  // Defaults come from the net class
+  optional kiapi.common.types.Distance via_diameter = 5;
+  optional kiapi.common.types.Distance via_drill = 6;
+}
+
+message PlaceStitchingViaResponse
+{
+  bool placed = 1;
+
+  kiapi.common.types.Vector2 position = 2;
+  kiapi.common.types.KIID via = 3;
+
+  // Why no via was placed, when placed is false
+  string message = 4;
+}

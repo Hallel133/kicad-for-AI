@@ -35,10 +35,14 @@
 #include <board_design_settings.h>
 #include <drc/drc_engine.h>
 #include <footprint.h>
+#include <netclass.h>
+#include <netinfo.h>
 #include <pad.h>
 #include <pcb_track.h>
 
 #include <fmt.h>
+
+#include <cmath>
 
 #include <router/pns_item.h>
 #include <router/pns_kicad_iface.h>
@@ -168,7 +172,25 @@ std::optional<RESOLVED_ENDPOINT> resolveEndpoint( BOARD* aBoard, PNS::ROUTER& aR
             return std::nullopt;
         }
 
-        PAD* pad = footprint->FindPadByNumber( number );
+        // Several pads can share a number (shield tabs, thermal pads); a position, when given, picks the nearest
+        PAD*     pad = nullptr;
+        VECTOR2I near;
+        bool     hasNear = aEndpoint.pad().has_position();
+
+        if( hasNear )
+            near = UnpackVector2( aEndpoint.pad().position() );
+
+        for( PAD* candidate : footprint->Pads() )
+        {
+            if( candidate->GetNumber() != number )
+                continue;
+
+            if( !pad || ( hasNear && ( candidate->GetPosition() - near ).EuclideanNorm()
+                                             < ( pad->GetPosition() - near ).EuclideanNorm() ) )
+            {
+                pad = candidate;
+            }
+        }
 
         if( !pad )
         {
@@ -590,3 +612,107 @@ API_HANDLER_PCB::handleRouteConnection( const HANDLER_CONTEXT<RouteConnection>& 
 
     return response;
 }
+
+
+HANDLER_RESULT<PlaceStitchingViaResponse>
+API_HANDLER_PCB::handlePlaceStitchingVia( const HANDLER_CONTEXT<PlaceStitchingVia>& aCtx )
+{
+    if( HANDLER_RESULT<bool> validation = validateDocument( aCtx.Request.board() ); !validation )
+        return tl::unexpected( validation.error() );
+
+    if( std::optional<ApiResponseStatus> busy = checkForBusy() )
+        return tl::unexpected( *busy );
+
+    BOARD*        brd = board();
+    NETINFO_ITEM* net = brd->FindNet( wxString::FromUTF8( aCtx.Request.net() ) );
+
+    if( !net || net->GetNetCode() <= 0 )
+        return tl::unexpected( routeError( AS_BAD_REQUEST, fmt::format( "no net {}", aCtx.Request.net() ) ) );
+
+    // Clearances come from the DRC engine, which must know the current rules
+    if( std::shared_ptr<DRC_ENGINE> drc = brd->GetDesignSettings().m_DRCEngine )
+    {
+        try
+        {
+            drc->InitEngine( brd->GetDesignRulesPath() );
+        }
+        catch( const PARSE_ERROR& )
+        {
+            return tl::unexpected( routeError( AS_BAD_REQUEST, "custom design rules do not compile" ) );
+        }
+    }
+
+    BOARD_COMMIT* commit = static_cast<BOARD_COMMIT*>( getCurrentCommit( aCtx.ClientName ) );
+
+    PNS_API_IFACE iface( *commit );
+    PNS::ROUTER   router;
+
+    iface.SetBoard( brd );
+    router.SetInterface( &iface );
+    router.ClearWorld();
+    router.SyncWorld();
+
+    const NETCLASS* netclass = net->GetNetClass();
+    int diameter = aCtx.Request.has_via_diameter() ? UnpackDistance( aCtx.Request.via_diameter() )
+                                                   : netclass ? netclass->GetViaDiameter() : -1;
+    int drill = aCtx.Request.has_via_drill() ? UnpackDistance( aCtx.Request.via_drill() )
+                                             : netclass ? netclass->GetViaDrill() : -1;
+
+    if( diameter <= 0 || drill <= 0 || drill >= diameter )
+        return tl::unexpected( routeError( AS_BAD_REQUEST, "no valid via diameter and drill" ) );
+
+    VECTOR2I center = UnpackVector2( aCtx.Request.position() );
+    int radius = aCtx.Request.has_search_radius() ? UnpackDistance( aCtx.Request.search_radius() )
+                                                  : pcbIUScale.mmToIU( 1 );
+    int step = pcbIUScale.mmToIU( 0.1 );
+
+    PNS_LAYER_RANGE layers( iface.GetPNSLayerFromBoardLayer( F_Cu ), iface.GetPNSLayerFromBoardLayer( B_Cu ) );
+    std::optional<VECTOR2I> spot;
+
+    // Rings of candidates around the position, nearest first
+    for( int ring = 0; ring <= radius && !spot; ring += step )
+    {
+        int count = ring == 0 ? 1 : std::max( 8, int( 2 * M_PI * ring / step ) );
+
+        for( int ii = 0; ii < count && !spot; ++ii )
+        {
+            double   angle = 2 * M_PI * ii / count;
+            VECTOR2I candidate = center + VECTOR2I( KiROUND( ring * std::cos( angle ) ),
+                                                    KiROUND( ring * std::sin( angle ) ) );
+
+            PNS::VIA via( candidate, layers, diameter, drill, net, VIATYPE::THROUGH );
+
+            if( !router.GetWorld()->CheckColliding( &via ) )
+                spot = candidate;
+        }
+    }
+
+    PlaceStitchingViaResponse response;
+
+    if( !spot )
+    {
+        response.set_placed( false );
+        response.set_message( fmt::format( "no room for a {:.2f} mm via within {:.2f} mm",
+                                           pcbIUScale.IUTomm( diameter ), pcbIUScale.IUTomm( radius ) ) );
+        return response;
+    }
+
+    PCB_VIA* via = new PCB_VIA( brd );
+    via->SetPosition( *spot );
+    via->SetViaType( VIATYPE::THROUGH );
+    via->SetLayerPair( F_Cu, B_Cu );
+    via->SetWidth( diameter );
+    via->SetDrill( drill );
+    via->SetNet( net );
+    commit->Add( via );
+
+    response.set_placed( true );
+    PackVector2( *response.mutable_position(), *spot );
+    response.mutable_via()->set_value( via->m_Uuid.AsStdString() );
+
+    if( !m_activeClients.contains( aCtx.ClientName ) )
+        pushCurrentCommit( aCtx.ClientName, _( "Placed stitching via via API" ) );
+
+    return response;
+}
+

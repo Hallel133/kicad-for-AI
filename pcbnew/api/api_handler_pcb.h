@@ -188,6 +188,9 @@ private:
     HANDLER_RESULT<kiapi::board::commands::AutoplaceFootprintsResponse>
     handleAutoplaceFootprints( const HANDLER_CONTEXT<kiapi::board::commands::AutoplaceFootprints>& aCtx );
 
+    HANDLER_RESULT<kiapi::board::commands::PlaceStitchingViaResponse>
+    handlePlaceStitchingVia( const HANDLER_CONTEXT<kiapi::board::commands::PlaceStitchingVia>& aCtx );
+
     HANDLER_RESULT<kiapi::board::commands::PlaceFootprintsResponse>
     handlePlaceFootprints( const HANDLER_CONTEXT<kiapi::board::commands::PlaceFootprints>& aCtx );
 

@@ -185,6 +185,7 @@ API_HANDLER_PCB::API_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext, PCB_EDI
     registerHandler<AutoplaceFootprints, AutoplaceFootprintsResponse>(
             &API_HANDLER_PCB::handleAutoplaceFootprints );
     registerHandler<PlaceFootprints, PlaceFootprintsResponse>( &API_HANDLER_PCB::handlePlaceFootprints );
+    registerHandler<PlaceStitchingVia, PlaceStitchingViaResponse>( &API_HANDLER_PCB::handlePlaceStitchingVia );
     registerHandler<SetBoardStackupBasic, SetBoardStackupBasicResponse>(
             &API_HANDLER_PCB::handleSetBoardStackupBasic );
     registerHandler<RouteConnection, RouteConnectionResponse>( &API_HANDLER_PCB::handleRouteConnection );

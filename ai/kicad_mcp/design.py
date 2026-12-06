@@ -842,29 +842,33 @@ class Design:
 
     # ================================================================== routing
 
-    def _endpoint( self, spec, msg ) -> None:
-        """Fill a RouteEndpoint from 'REF.PAD' or [x, y]."""
+    def _endpoint( self, spec, msg, near: list[float] | None = None ) -> None:
+        """Fill a RouteEndpoint from 'REF.PAD' or [x, y].  *near* picks among pads that share a number."""
         if isinstance( spec, str ):
             ref, pad = parse_pin_ref( spec )
             msg.pad.reference = ref
             msg.pad.pad = pad
+
+            if near is not None:
+                msg.pad.position.CopyFrom( vec( float( near[0] ), float( near[1] ) ) )
         else:
             msg.position.CopyFrom( vec( float( spec[0] ), float( spec[1] ) ) )
 
     def _route_once( self, start, end, layer: str | None = None, waypoints: list | None = None,
                      width: float | None = None, via_diameter: float | None = None, via_drill: float | None = None,
-                     shove: bool = False, allow_partial: bool = False, end_with_via: bool = False ) -> dict:
+                     shove: bool = False, allow_partial: bool = False, end_with_via: bool = False,
+                     start_near: list[float] | None = None, end_near: list[float] | None = None ) -> dict:
         req = bai.RouteConnection( avoid_mode=bai.RAM_SHOVE if shove else bai.RAM_WALKAROUND,
                                    allow_partial=allow_partial, end_with_via=end_with_via )
         req.board.CopyFrom( self.pcb )
-        self._endpoint( start, req.start )
+        self._endpoint( start, req.start, start_near )
         if end_with_via:
             if isinstance( end, str ):
                 raise DesignError( "end_with_via needs the end as an [x, y] point" )
 
             req.end.position.CopyFrom( vec( float( end[0] ), float( end[1] ) ) )
         else:
-            self._endpoint( end, req.end )
+            self._endpoint( end, req.end, end_near )
 
         if layer:
             req.layer = _layer( layer )
@@ -903,66 +907,167 @@ class Design:
 
     def route_nets( self, nets: list[str] | None = None, skip_nets: list[str] | None = None,
                     width: float | None = None, allow_vias: bool = True, shove: bool = True,
-                    max_connections: int = 300 ) -> dict:
+                    rip_up: bool = True, max_connections: int = 300 ) -> dict:
         """Route unrouted connections one at a time, shortest first, trying progressively harder strategies."""
         skip = set( skip_nets or [] )
         routed: list[dict] = []
         failed: dict[str, dict] = {}
 
         with self.guard.edit( "route nets", None, commit=False ):
+            zone_nets = self._zone_nets()
+            refills = 0
+
             for _ in range( max_connections ):
                 snapshot = self.ratsnest( nets, limit=10_000 )
                 pending = [ c for c in snapshot["connections"]
                             if c["net"] not in skip and f"{c['from']}>{c['to']}" not in failed ]
 
+                # New copper changes the pours: refill and look again before calling it done
+                if not pending and zone_nets and refills < 3:
+                    refills += 1
+                    self._refill()
+                    continue
+
                 if not pending:
                     break
 
                 conn = min( pending, key=lambda c: c["length_mm"] )
-                key = f"{conn['from']}>{conn['to']}"
-                start = conn["from"] if "." in conn["from"] and not conn["from"].startswith( "(" ) else conn["from_at"]
-                end = conn["to"] if "." in conn["to"] and not conn["to"].startswith( "(" ) else conn["to_at"]
-                result = None
+                fix, result, blockers = self._route_one( conn, width, allow_vias, shove, conn["net"] in zone_nets )
 
-                for attempt in self._route_strategies( conn, allow_vias, shove ):
-                    try:
-                        result = self._route_once( start, end, width=width, **attempt )
-                    except ApiError as e:
-                        result = { "completed": False, "message": str( e ), "blocked_by": [] }
+                # Rip up a net in the way, route this connection, then route the ripped net again
+                if not fix and rip_up:
+                    fix = self._rip_up_and_retry( conn, blockers, skip | zone_nets, width, allow_vias,
+                                                  conn["net"] in zone_nets )
 
-                    if result["completed"]:
-                        # A route only counts if the ratsnest shrank; otherwise take its tracks back out
-                        if self.ratsnest( nets )["total_unrouted"] < snapshot["total_unrouted"]:
-                            routed.append( { "net": conn["net"], "from": conn["from"], "to": conn["to"],
-                                             "length_mm": result["length_mm"], "vias": result["vias"] } )
-                            break
+                if fix:
+                    routed.append( { "net": conn["net"], "from": conn["from"], "to": conn["to"],
+                                     **{ k: v for k, v in fix.items() if k != "ids" } } )
+                    continue
 
-                        if result.get( "ids" ):
-                            self._delete( self.pcb, result["ids"] )
-
-                        result = { "completed": False, "blocked_by": [],
-                                   "message": "the route was drawn but did not connect the two items" }
-
-                if not result or not result["completed"]:
-                    fix = self._stitch( conn, snapshot["total_unrouted"], nets ) \
-                          or ( allow_vias and conn["net"] in self._zone_nets()
-                               and self._fanout( conn, snapshot["total_unrouted"], nets, width ) )
-
-                    if fix:
-                        routed.append( { "net": conn["net"], "from": conn["from"], "to": conn["to"], **fix } )
-                        continue
-
-                if not result or not result["completed"]:
-                    failed[key] = { "net": conn["net"], "from": conn["from"], "to": conn["to"],
-                                    "from_at": conn["from_at"], "to_at": conn["to_at"],
-                                    "message": result["message"] if result else "",
-                                    "blocked_by": result.get( "blocked_by", [] ) if result else [] }
+                failed[f"{conn['from']}>{conn['to']}"] = {
+                        "net": conn["net"], "from": conn["from"], "to": conn["to"], "from_at": conn["from_at"],
+                        "to_at": conn["to_at"], "message": result["message"] if result else "",
+                        "blocked_by": result.get( "blocked_by", [] ) if result else [] }
 
         remaining = self.ratsnest( nets )
         return { "routed": len( routed ), "routes": routed[:100], "failed": list( failed.values() ),
                  "unrouted_remaining": remaining["total_unrouted"], "per_net": remaining["per_net"] }
 
-    def _stitch( self, conn: dict, unrouted: int, nets: list[str] | None ) -> bool:
+    def _route_one( self, conn: dict, width: float | None, allow_vias: bool, shove: bool,
+                    has_pour: bool ) -> tuple[dict | None, dict | None, set[str]]:
+        """Try every strategy on one ratsnest connection.
+
+        Returns the fix (with the ids it created) or None, the last router result, and the nets whose tracks or
+        vias blocked the attempts.
+        """
+        unrouted = self.ratsnest( None )["total_unrouted"]
+        start = conn["from"] if not conn["from"].startswith( "(" ) else conn["from_at"]
+        end = conn["to"] if not conn["to"].startswith( "(" ) else conn["to_at"]
+        result = None
+        blockers: set[str] = set()
+
+        for attempt in self._route_strategies( conn, allow_vias, shove ):
+            try:
+                result = self._route_once( start, end, width=width, start_near=conn["from_at"],
+                                           end_near=conn["to_at"], **attempt )
+            except ApiError as e:
+                result = { "completed": False, "message": str( e ), "blocked_by": [] }
+
+            for name in result.get( "blocked_by", [] ):
+                m = re.match( r"(?:track|via) on net (.+)$", name )
+
+                if m:
+                    blockers.add( m.group( 1 ) )
+
+            if not result["completed"]:
+                continue
+
+            # A route only counts if the ratsnest shrank; otherwise take its tracks back out
+            if self.ratsnest( None )["total_unrouted"] < unrouted:
+                return ( { "length_mm": result["length_mm"], "vias": result["vias"], "ids": result["ids"] },
+                         result, blockers )
+
+            self._safe_delete( result.get( "ids", [] ) )
+            result = { "completed": False, "blocked_by": [],
+                       "message": "the route was drawn but did not connect the two items" }
+
+        fix = self._stitch( conn, unrouted ) or ( allow_vias and has_pour and self._fanout( conn, unrouted, width ) )
+        return ( fix or None, result, blockers )
+
+    def _safe_delete( self, ids: list[str] ) -> None:
+        try:
+            self._delete( self.pcb, ids )
+        except ApiError:
+            pass  # already gone
+
+    def _net_copper( self, net: str ) -> list[Message]:
+        """Tracks, arcs and vias of one net."""
+        out = []
+
+        for any_item in self._get_items( self.pcb, [ enums.KOT_PCB_TRACE, enums.KOT_PCB_ARC, enums.KOT_PCB_VIA ] ):
+            for cls in ( btypes.Track, btypes.Arc, btypes.Via ):
+                if any_item.Is( cls.DESCRIPTOR ):
+                    item = cls()
+                    any_item.Unpack( item )
+
+                    if item.net.name == net:
+                        out.append( item )
+
+        return out
+
+    def _reroute_net( self, net: str, width: float | None, allow_vias: bool, has_pour: bool ) -> tuple[bool, list]:
+        """Route every open connection of one net without rip-up or shove; returns success and created ids."""
+        created: list[str] = []
+
+        for _ in range( 100 ):
+            pending = self.ratsnest( [ net ], limit=10_000 )["connections"]
+
+            if not pending:
+                return True, created
+
+            conn = min( pending, key=lambda c: c["length_mm"] )
+            fix, _, _ = self._route_one( conn, width, allow_vias, False, has_pour )
+
+            if not fix:
+                return False, created
+
+            created += fix.get( "ids", [] )
+
+        return False, created
+
+    def _rip_up_and_retry( self, conn: dict, blockers: set[str], protected: set[str], width: float | None,
+                           allow_vias: bool, has_pour: bool ) -> dict | None:
+        """Remove one blocking net, route *conn*, then route the removed net again.
+
+        Walkaround only, so other nets are never moved and a failed attempt can be put back exactly.
+        """
+        for net in sorted( blockers - protected - { conn["net"] } ):
+            before = self.ratsnest( None )["total_unrouted"]
+            saved = self._net_copper( net )
+            self._safe_delete( [ item.id.value for item in saved ] )
+
+            fix, _, _ = self._route_one( conn, width, allow_vias, False, has_pour )
+            created = list( fix.get( "ids", [] ) ) if fix else []
+
+            if fix:
+                ok, ids = self._reroute_net( net, width, allow_vias, net in protected )
+                created += ids
+
+                if ok and self.ratsnest( None )["total_unrouted"] < before:
+                    return { **fix, "ids": created, "how": f"ripped up {net} and routed it again" }
+
+            # Put the board back as it was
+            self._safe_delete( created + [ item.id.value for item in self._net_copper( net ) ] )
+
+            for item in saved:
+                item.ClearField( "id" )
+
+            if saved:
+                self._create( self.pcb, saved )
+
+        return None
+
+    def _stitch( self, conn: dict, unrouted: int ) -> dict | None:
         """Connect a copper pour island with a via at its ratsnest end.
 
         The router cannot start in a zone fill, but a through via inside the island joins it to the pour on the other
@@ -971,17 +1076,18 @@ class Design:
         points = [ conn[f"{side}_at"] for side in ( "from", "to" ) if conn[side].startswith( "(" ) ]
 
         for x, y in points:
-            via = ( f'(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
-                    f'(net {sexpr_str( conn["net"] )}))' )
-            ids = self._paste( via )
-            req = bcmd.RefillZones()
-            req.board.CopyFrom( self.pcb )
-            self.call( req, timeout_ms=600_000 )
+            placed = self._place_via( conn["net"], x, y, search_radius=1.0 )
 
-            if self.ratsnest( nets )["total_unrouted"] < unrouted:
-                return { "length_mm": 0.0, "vias": 1, "how": "stitching via in a pour island" }
+            if not placed["placed"]:
+                continue
 
-            self._delete( self.pcb, ids )
+            ids = [ placed["id"] ]
+            self._refill()
+
+            if self.ratsnest( None )["total_unrouted"] < unrouted:
+                return { "length_mm": 0.0, "vias": 1, "ids": ids, "how": "stitching via in a pour island" }
+
+            self._safe_delete( ids )
 
         return None
 
@@ -997,7 +1103,7 @@ class Design:
 
         return nets
 
-    def _fanout( self, conn: dict, unrouted: int, nets: list[str] | None, width: float | None ) -> dict | None:
+    def _fanout( self, conn: dict, unrouted: int, width: float | None ) -> dict | None:
         """Join a pad to its net's pour with a short track ending in a via, the way a designer fans out to a plane.
 
         Tried in eight directions at growing distances; kept only if the ratsnest shrinks after a refill.
@@ -1014,22 +1120,21 @@ class Design:
                     point = [ round( x + dx * scale, 3 ), round( y + dy * scale, 3 ) ]
 
                     try:
-                        result = self._route_once( conn[side], point, width=width, end_with_via=True )
+                        result = self._route_once( conn[side], point, width=width, end_with_via=True,
+                                                   start_near=[ x, y ] )
                     except ApiError:
                         continue
 
                     if not result["completed"]:
                         continue
 
-                    req = bcmd.RefillZones()
-                    req.board.CopyFrom( self.pcb )
-                    self.call( req, timeout_ms=600_000 )
+                    self._refill()
 
-                    if self.ratsnest( nets )["total_unrouted"] < unrouted:
-                        return { "length_mm": result["length_mm"], "vias": result["vias"],
+                    if self.ratsnest( None )["total_unrouted"] < unrouted:
+                        return { "length_mm": result["length_mm"], "vias": result["vias"], "ids": result["ids"],
                                  "how": f"fanout from {conn[side]} to a via into the pour" }
 
-                    self._delete( self.pcb, result["ids"] )
+                    self._safe_delete( result["ids"] )
 
         return None
 
@@ -1078,24 +1183,50 @@ class Design:
 
         return { "ids": ids }
 
-    def add_via( self, net: str, x: float, y: float, diameter: float = 0.6, drill: float = 0.3 ) -> dict:
-        via = ( f'(via (at {x} {y}) (size {diameter}) (drill {drill}) (layers "F.Cu" "B.Cu") '
-                f'(net {sexpr_str( net )}))' )
+    def _place_via( self, net: str, x: float, y: float, search_radius: float, diameter: float | None = None,
+                    drill: float | None = None ) -> dict:
+        """Place a via where the router finds no collision, at most *search_radius* from (x, y)."""
+        req = bai.PlaceStitchingVia( net=net, position=vec( x, y ) )
+        req.board.CopyFrom( self.pcb )
+        req.search_radius.value_nm = nm( search_radius )
 
-        with self.guard.edit( f"via {net}", self.pcb ):
-            ids = self._paste( via )
+        if diameter is not None:
+            req.via_diameter.value_nm = nm( diameter )
 
-        return { "id": ids[0] if ids else None }
+        if drill is not None:
+            req.via_drill.value_nm = nm( drill )
+
+        resp = self.call( req, bai.PlaceStitchingViaResponse )
+        return { "placed": resp.placed, "at": pt( resp.position ) if resp.placed else None,
+                 "id": resp.via.value or None, "message": resp.message }
+
+    def add_via( self, net: str, x: float, y: float, diameter: float | None = None, drill: float | None = None,
+                 search_radius: float = 0.0 ) -> dict:
+        with self.guard.edit( f"via {net}", None, commit=False ):
+            result = self._place_via( net, x, y, search_radius, diameter, drill )
+
+        if not result["placed"]:
+            raise DesignError( f"via not placed: {result['message']}; allow a search_radius to let it move" )
+
+        return result
 
     def add_zone( self, net: str, layer: str = "B.Cu", polygon: list[list[float]] | None = None,
                   clearance: float = 0.3, min_width: float = 0.25, thermal_gap: float = 0.5,
-                  thermal_spoke: float = 0.5, priority: int = 0 ) -> dict:
+                  thermal_spoke: float = 0.5, priority: int = 0, pad_connection: str = "thermal_tht" ) -> dict:
+        # Thermal reliefs on through-hole pads only keeps hand soldering easy and avoids starved thermals on small
+        # SMD pads, which get a solid connection
+        modes = { "thermal": "", "thermal_tht": "thru_hole_only ", "solid": "yes ", "none": "no " }
+
+        if pad_connection not in modes:
+            raise DesignError( f"pad_connection must be one of {sorted( modes )}" )
+
         if not polygon:
             polygon = self._outline_polygon()
 
         pts = " ".join( f"(xy {p[0]} {p[1]})" for p in polygon )
         zone = ( f'(zone (net {sexpr_str( net )}) (layer {sexpr_str( layer )}) (hatch edge 0.5) '
-                 f'(priority {priority}) (connect_pads (clearance {clearance})) (min_thickness {min_width}) '
+                 f'(priority {priority}) (connect_pads {modes[pad_connection]}(clearance {clearance})) '
+                 f'(min_thickness {min_width}) '
                  f'(filled_areas_thickness no) (fill (thermal_gap {thermal_gap}) '
                  f'(thermal_bridge_width {thermal_spoke})) (polygon (pts {pts})))' )
 
@@ -1138,10 +1269,13 @@ class Design:
 
         return [ [ min( xs ), min( ys ) ], [ max( xs ), min( ys ) ], [ max( xs ), max( ys ) ], [ min( xs ), max( ys ) ] ]
 
-    def refill_zones( self ) -> dict:
+    def _refill( self ) -> None:
         req = bcmd.RefillZones()
         req.board.CopyFrom( self.pcb )
         self.call( req, timeout_ms=600_000 )
+
+    def refill_zones( self ) -> dict:
+        self._refill()
         self.session.save_all()
         return { "refilled": True }
 

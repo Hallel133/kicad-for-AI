@@ -399,16 +399,26 @@ def add_track( net: str, points: list[Point], width: Mm = 0.25, layer: str = "F.
 
 
 @tool()
-def add_via( net: str, x: Mm, y: Mm, diameter: Mm = 0.6, drill: Mm = 0.3 ) -> dict:
-    """Place a through via on a net."""
-    return STATE.require().add_via( net, x, y, diameter, drill )
+def add_via( net: str, x: Mm, y: Mm, diameter: Mm | None = None, drill: Mm | None = None,
+             search_radius: Mm = 0.0 ) -> dict:
+    """Place a through via on a net, checked for clearance like the interactive router does.
+
+    With search_radius > 0 the via moves to the nearest free spot within that distance (stitching vias). Sizes
+    default to the net class.
+    """
+    return STATE.require().add_via( net, x, y, diameter, drill, search_radius )
 
 
 @tool()
 def add_zone( net: str, layer: str = "B.Cu", polygon: list[Point] | None = None, clearance: Mm = 0.3,
-              min_width: Mm = 0.25, priority: int = 0 ) -> dict:
-    """Add a copper pour (e.g. GND on B.Cu). Without a polygon it covers the whole board outline."""
-    return STATE.require().add_zone( net, layer, polygon, clearance, min_width, priority=priority )
+              min_width: Mm = 0.25, priority: int = 0, pad_connection: str = "thermal_tht" ) -> dict:
+    """Add a copper pour (e.g. GND on B.Cu). Without a polygon it covers the whole board outline.
+
+    pad_connection: 'thermal_tht' (thermal reliefs on through-hole pads, solid on SMD; default), 'thermal',
+    'solid' or 'none'.
+    """
+    return STATE.require().add_zone( net, layer, polygon, clearance, min_width, priority=priority,
+                                     pad_connection=pad_connection )
 
 
 @tool()

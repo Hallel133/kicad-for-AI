@@ -93,6 +93,10 @@ HANDLER_RESULT<RatsnestResponse> API_HANDLER_PCB::handleGetRatsnest( const HANDL
     for( const std::string& net : aCtx.Request.nets() )
         wanted.insert( wxString::FromUTF8( net ) );
 
+    // Rebuild from scratch, as DRC does: incremental updates after zone fills and many small edits can leave
+    // stale clusters, and the agent must see the same unconnected items that DRC will report
+    brd->BuildConnectivity();
+
     std::shared_ptr<CONNECTIVITY_DATA> connectivity = brd->GetConnectivity();
     connectivity->RecalculateRatsnest();
 
