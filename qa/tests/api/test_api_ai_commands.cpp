@@ -30,7 +30,10 @@
 
 #include <wx/filename.h>
 
+#include <qa_utils/file_utils.h>
+
 #include <api/board/board_ai_commands.pb.h>
+#include <api/board/board_commands.pb.h>
 #include <api/board/board_types.pb.h>
 #include <api/schematic/schematic_ai_commands.pb.h>
 
@@ -446,7 +449,7 @@ BOOST_FIXTURE_TEST_CASE( PlaceFootprintsMovesPadsWithTheFootprint, API_AI_FIXTUR
     *request.mutable_board() = board;
 
     kiapi::board::commands::FootprintPlacement* placement = request.add_placements();
-    placement->set_reference( before.reference_field().text().text() );
+    placement->set_reference( before.reference_field().text().text().text() );
     placement->mutable_position()->set_x_nm( x );
     placement->mutable_position()->set_y_nm( y );
     placement->mutable_orientation()->set_value_degrees( before.orientation().value_degrees() + 90 );

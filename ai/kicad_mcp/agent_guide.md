@@ -24,8 +24,14 @@
 ## Board
 - `update_pcb_from_schematic` after every schematic change; it is safe to repeat.
 - Order: stackup, design rules, net classes, outline, then placement.
+- `set_design_rules(min_thermal_spokes=1)` lets a pad tie to a pour with one spoke (connector shield tabs).
+- A footprint that breaks a board-wide rule by itself (e.g. a USB-C receptacle whose pads sit 0.19 mm from its
+  plastic pegs) gets a scoped rule, not a looser board rule:
+  `set_custom_rule("USB-C pegs", "A.Parent == 'J1' || B.Parent == 'J1'", "hole_clearance", min=0.15)`.
 - Lock connectors and mounting holes where they must be, then `auto_place(mode="optimize")`.
-  Decoupling capacitors belong within about 2 mm of the pin they decouple: place them by hand afterwards.
+  Parts that belong to one pin go there by hand, and locked, before `auto_place`: decoupling capacitors within
+  about 2 mm of their pin, USB-C CC resistors right beside the CC pins. Placed elsewhere they block each other's
+  routes. `place_footprint` returns the footprint's bounding box; `list_footprints` gives pad positions.
 - `render_board` after placement; overlapping courtyards show up in `run_drc` too.
 
 ## Routing
@@ -41,6 +47,11 @@
 - Order: critical nets by hand first (power paths with wider tracks, crystals, USB/high-speed pairs short and
   direct), then `route_nets(skip_nets=["GND"])` for the rest, then GND pours (`add_zone`) on both layers and
   `refill_zones`, then `route_nets()` again for ground pads the pour could not reach.
+- `route_nets` keeps a route only if the ratsnest shrinks, rips up one blocking net and reroutes it when a
+  connection is boxed in, and joins pour islands with checked stitching vias.
+- `add_zone(..., pad_connection="thermal_tht")` (default) gives through-hole pads thermals and SMD pads a solid
+  connection; use "thermal", "solid" or "none" to change it.
+- `add_via(net, x, y, search_radius=1.0)` moves the via up to 1 mm to find a legal spot instead of failing.
 - `get_ratsnest` lists what is left. `autoroute` (Freerouting) is a last resort for simple boards.
 - Finish when `run_drc` reports 0 errors and 0 unrouted.
 

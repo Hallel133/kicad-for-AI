@@ -22,6 +22,7 @@ MCP client ──stdio/HTTP──> kicad-mcp (Python) ──protobuf/NNG──> 
 | Drawing wires is error-prone | `connect_pins(net, ["U1.VIN", "C1.1"])` puts an exact stub and label on each pin, oriented away from the body, using the pin's real position from KiCad. |
 | Agents can't see what they made | `render_schematic` and `render_board` (2D or 3D) return images. |
 | Routing a real board | The agent routes and KiCad's own interactive router (PNS) does the geometry, headless. `route_connection("U1.2", "C3.1", waypoints=[[x, y, "B.Cu"]])` is a click-route: DRC-clean, it walks around obstacles or shoves them, and it reports exactly where and why it is blocked. `route_nets` routes the rest shortest-first with fallback strategies. Freerouting (`autoroute`) is only a last resort for simple boards. |
+| Footprints that break board-wide rules | `set_custom_rule` writes a scoped DRC rule to the project's `.kicad_dru`, e.g. a smaller hole clearance for one connector only, so the rest of the board keeps the fab's limits. |
 | Finishing the board | `run_drc` with schematic parity and unrouted count, then `export_fab_package` for JLCPCB or PCBWay: Gerbers, drill, BOM, CPL, PDF, STEP, plus a copy downgraded for KiCad 10 or 9. |
 
 ## Tools
@@ -32,7 +33,7 @@ MCP client ──stdio/HTTP──> kicad-mcp (Python) ──protobuf/NNG──> 
 | Libraries | `search_symbols`, `get_symbol_info`, `search_footprints`, `get_footprint_info` |
 | Schematic | `add_symbol`, `edit_symbol`, `list_symbols`, `get_symbol_pins`, `connect_pins`, `mark_no_connect`, `add_wire`, `add_label`, `annotate`, `cleanup_wiring`, `get_netlist`, `delete_items` |
 | Checks | `run_erc`, `run_drc` |
-| Board | `update_pcb_from_schematic`, `set_board_outline`, `set_stackup`, `set_design_rules`, `set_netclass` |
+| Board | `update_pcb_from_schematic`, `set_board_outline`, `set_stackup`, `set_design_rules`, `set_netclass`, `set_custom_rule`, `list_custom_rules`, `remove_custom_rule` |
 | Placement | `list_footprints`, `place_footprint`, `auto_place`, `get_ratsnest` |
 | Routing | `route_connection`, `route_nets`, `add_track`, `add_via`, `add_zone`, `refill_zones`, `delete_tracks`, `autoroute` |
 | Visual | `render_schematic`, `render_board` |
