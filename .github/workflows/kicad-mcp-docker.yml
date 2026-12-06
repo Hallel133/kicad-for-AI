@@ -65,6 +65,10 @@ jobs:
         run: python3 ai/tests/mcp_handshake.py docker run -i --rm kicad-mcp:test
       - name: Headless API server starts
         run: docker run --rm --entrypoint kicad-cli kicad-mcp:test api-server --help
+      - name: API server opens a project
+        run: |
+          docker run --rm -v "$PWD/ai/tests:/tests:ro" --entrypoint /opt/kicad-mcp/bin/python \
+            kicad-mcp:test /tests/smoke_native.py
       - name: Push
         if: github.event_name != 'pull_request'
         run: |

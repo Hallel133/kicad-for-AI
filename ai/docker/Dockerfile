@@ -31,15 +31,16 @@ RUN --mount=type=cache,target=/root/.cache/ccache \
     && cmake --build /build --parallel \
     && cmake --install /build --strip
 
-# List the distribution packages that the installed binaries link against, for the runtime stage
+# List the distribution packages that the installed binaries link against, for the runtime stage. The
+# editors are kifaces: shared objects without a .so name or an executable bit, so they are named here.
 RUN set -e; \
-    find /opt/kicad-ai -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd {} \; 2>/dev/null \
+    find /opt/kicad-ai -type f \( -name '*.so*' -o -name '*.kiface' -o -perm -u+x \) -exec ldd {} \; 2>/dev/null \
         | awk '/=> \//{ print $3 }' | sort -u > /tmp/libs; \
     : > /opt/kicad-ai/runtime-packages.txt; \
     while read -r lib; do \
         case "$lib" in /opt/kicad-ai/*) continue;; esac; \
         ( dpkg -S "$lib" || dpkg -S "$(realpath "$lib")" || dpkg -S "/usr$lib" ) 2>/dev/null \
-            | head -1 | cut -d: -f1 >> /opt/kicad-ai/runtime-packages.txt || true; \
+            | grep -v diversion | head -1 | cut -d: -f1 >> /opt/kicad-ai/runtime-packages.txt || true; \
     done < /tmp/libs; \
     sort -u -o /opt/kicad-ai/runtime-packages.txt /opt/kicad-ai/runtime-packages.txt
 
@@ -74,15 +75,20 @@ ARG FREEROUTING_VERSION=2.1.0
 ARG FREEROUTING_SHA256=2c07d58f75dac03782664081e7a58b41c25400d871a9fcf166a2ea6fe60d5def
 
 COPY --from=build /opt/kicad-ai /opt/kicad-ai
-# libatomic1 is needed by the arm64 build of pynng
+# libatomic1 is needed by the arm64 build of pynng; libngspice0 is loaded at run time, so ldd does not list it
 RUN apt-get update \
     && xargs -a /opt/kicad-ai/runtime-packages.txt apt-get install -y --no-install-recommends \
-    && apt-get install -y --no-install-recommends python3 libatomic1 openjdk-21-jre-headless curl ca-certificates \
+    && apt-get install -y --no-install-recommends python3 libatomic1 libngspice0 openjdk-21-jre-headless curl ca-certificates \
         fonts-dejavu-core \
     && curl -fsSL -o /opt/freerouting.jar \
         "https://github.com/freerouting/freerouting/releases/download/v${FREEROUTING_VERSION}/freerouting-${FREEROUTING_VERSION}.jar" \
     && echo "${FREEROUTING_SHA256}  /opt/freerouting.jar" | sha256sum -c - \
     && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+
+# Every library the binaries and editors load must now resolve
+RUN missing=$( find /opt/kicad-ai -type f \( -name '*.so*' -o -name '*.kiface' -o -perm -u+x \) \
+                   -exec env LD_LIBRARY_PATH=/opt/kicad-ai/lib ldd {} \; 2>/dev/null | grep "not found" | sort -u ); \
+    if [ -n "$missing" ]; then echo "Unresolved libraries:"; echo "$missing"; exit 1; fi
 
 COPY --from=libraries /libs /usr/share/kicad
 COPY --from=python /opt/kicad-mcp /opt/kicad-mcp
