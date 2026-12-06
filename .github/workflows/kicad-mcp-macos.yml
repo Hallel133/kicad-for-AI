@@ -1,0 +1,43 @@
+name: kicad-mcp macOS build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "claude/**" ]
+    paths: [ ".github/workflows/kicad-mcp-macos.yml" ]
+
+jobs:
+  macos:
+    runs-on: macos-14
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          brew update
+          brew install ninja ccache cmake pkg-config wxwidgets opencascade protobuf nng ngspice glm glew \
+            boost libgit2 cairo harfbuzz zstd unixodbc poppler zint glslang spirv-tools spirv-cross \
+            vulkan-headers openjdk@21 python@3.12
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-macos-${{ github.sha }}
+          restore-keys: ccache-macos-
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_INSTALL_PREFIX="$PWD/dist" \
+            -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_SPICE_QA=OFF -DKICAD_SIGNAL_INTEGRITY=OFF \
+            -DKICAD_UPDATE_CHECK=OFF -DKICAD_BUILD_I18N=OFF -DKICAD_INSTALL_DEMOS=OFF \
+            -DOCC_INCLUDE_DIR="$(brew --prefix opencascade)/include/opencascade"
+      - name: Build kicad-cli
+        run: cmake --build build --target kicad-cli eeschema_kiface pcbnew_kiface
+      - name: Install and package
+        run: |
+          cmake --install build || true
+          tar -C dist -czf kicad-for-ai-macos-arm64.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kicad-for-ai-macos-arm64
+          path: kicad-for-ai-macos-arm64.tar.gz

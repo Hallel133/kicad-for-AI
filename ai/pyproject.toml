@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=69", "grpcio-tools>=1.60"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kicad-mcp"
+version = "0.1.0"
+description = "MCP server that lets AI agents design PCBs with a headless KiCad"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=2.0",
+    "pynng>=0.8",
+    "protobuf>=5.26",
+    "pydantic>=2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "grpcio-tools>=1.60"]
+
+[project.scripts]
+kicad-mcp = "kicad_mcp.server:main"
+
+[tool.setuptools.packages.find]
+include = ["kicad_mcp*"]
+
+[tool.setuptools.package-data]
+kicad_mcp = ["agent_guide.md", "_proto/**/*.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["e2e: needs a kicad-cli build with api-server"]

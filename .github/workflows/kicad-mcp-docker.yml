@@ -1,0 +1,73 @@
+name: kicad-mcp docker image
+
+on:
+  push:
+    branches: [ "claude/**", "main", "master" ]
+    paths: [ "ai/**", "api/**", "eeschema/**", "pcbnew/**", "common/**", "kicad/**", ".github/workflows/kicad-mcp-docker.yml" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and generate protobuf stubs
+        working-directory: ai
+        run: |
+          pip install grpcio-tools pytest
+          python -m kicad_mcp.proto_gen ../api/proto
+          pip install -e .
+      - name: Unit tests
+        working-directory: ai
+        run: pytest -q -m "not e2e"
+
+  image:
+    needs: python-tests
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image name
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kicad-for-ai-mcp" >> "$GITHUB_OUTPUT"
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ai/docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: kicad-mcp:test
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+      - name: MCP handshake
+        run: python3 ai/tests/mcp_handshake.py docker run -i --rm kicad-mcp:test
+      - name: Headless API server starts
+        run: docker run --rm --entrypoint kicad-cli kicad-mcp:test api-server --help
+      - name: Push
+        if: github.event_name != 'pull_request'
+        run: |
+          tag="${{ steps.name.outputs.image }}:${GITHUB_SHA::12}-${{ matrix.runner == 'ubuntu-24.04' && 'amd64' || 'arm64' }}"
+          docker tag kicad-mcp:test "$tag"
+          docker push "$tag"

@@ -1,0 +1,186 @@
+# This program source code file is part of KiCad, a free EDA CAD application.
+#
+# This program is free software: you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the
+# Free Software Foundation, either version 3 of the License, or (at your
+# option) any later version.
+
+"""Tests that need neither a KiCad build nor the libraries."""
+
+import asyncio
+import pathlib
+
+import pytest
+
+from kicad_mcp import design, sexpr
+from kicad_mcp.safety import EditFailed, Guard, check_sexpr_file
+from kicad_mcp.session import ProjectFiles
+
+
+# ---------------------------------------------------------------------- s-expressions
+
+def test_sexpr_parse_nested_and_strings():
+    node = sexpr.parse( '(symbol "Device:R" (property "Value" "10k \\"x\\"") (pin passive line (number "1")))' )
+    assert sexpr.head( node ) == "symbol"
+    assert node[1] == "Device:R"
+    assert sexpr.properties( node ) == { "Value": '10k "x"' }
+    assert sexpr.child( sexpr.child( node, "pin" ), "number" )[1] == "1"
+
+
+def test_sexpr_unbalanced():
+    with pytest.raises( ValueError ):
+        sexpr.parse( "(a (b)" )
+
+
+def test_extract_block_skips_parens_in_strings():
+    text = 'xx (a "b)c" (d)) tail'
+    assert sexpr.extract_block( text, 3 ) == '(a "b)c" (d))'
+
+
+def test_check_sexpr_file( tmp_path: pathlib.Path ):
+    good = tmp_path / "a.kicad_sch"
+    good.write_text( '(kicad_sch (version 1) (x "(" ))' )
+    assert check_sexpr_file( good ) is None
+
+    truncated = tmp_path / "b.kicad_sch"
+    truncated.write_text( "(kicad_sch (version 1) (x" )
+    assert "truncated" in check_sexpr_file( truncated )
+
+    wrong = tmp_path / "c.kicad_pcb"
+    wrong.write_text( "(kicad_sch)" )
+    assert "does not start" in check_sexpr_file( wrong )
+
+
+# ---------------------------------------------------------------------- transactional edits
+
+class FakeSession:
+    def __init__( self, project: ProjectFiles ):
+        self.project = project
+        self.saved = 0
+        self.reloaded = 0
+
+    def ensure( self ):
+        return None
+
+    def save_all( self ):
+        self.saved += 1
+
+    def reload( self ):
+        self.reloaded += 1
+
+
+def make_project( tmp_path: pathlib.Path ) -> ProjectFiles:
+    files = ProjectFiles( tmp_path, "demo" )
+    files.pro.write_text( "{}" )
+    files.sch.write_text( "(kicad_sch (version 1))" )
+    files.pcb.write_text( "(kicad_pcb (version 1))" )
+    return files
+
+
+def test_edit_rolls_back_on_error( tmp_path ):
+    files = make_project( tmp_path )
+    guard = Guard( FakeSession( files ) )
+
+    with pytest.raises( EditFailed, match="rolled back" ):
+        with guard.edit( "break it", None, commit=False ):
+            files.sch.write_text( "(kicad_sch (version 1) (damaged" )
+            raise RuntimeError( "boom" )
+
+    assert files.sch.read_text() == "(kicad_sch (version 1))"
+    assert guard.session.reloaded == 1
+
+
+def test_edit_rolls_back_corrupted_save( tmp_path ):
+    files = make_project( tmp_path )
+    guard = Guard( FakeSession( files ) )
+
+    with pytest.raises( EditFailed, match="validation" ):
+        with guard.edit( "corrupt", None, commit=False ):
+            files.pcb.write_text( "(kicad_pcb (version 1)" )
+
+    assert check_sexpr_file( files.pcb ) is None
+
+
+def test_checkpoint_restore_removes_new_files( tmp_path ):
+    files = ProjectFiles( tmp_path, "demo" )
+    files.pro.write_text( "{}" )
+    files.sch.write_text( "(kicad_sch)" )
+    guard = Guard( FakeSession( files ) )
+
+    with guard.edit( "create board", None, commit=False ):
+        files.pcb.write_text( "(kicad_pcb)" )
+
+    cps = guard.checkpoints()
+    assert [ c["label"] for c in cps ] == [ "create board" ]
+    guard.restore( cps[0]["id"] )
+    assert not files.pcb.exists()
+
+
+def test_checkpoint_ring_is_pruned( tmp_path ):
+    files = make_project( tmp_path )
+    guard = Guard( FakeSession( files ), keep=3 )
+
+    for i in range( 6 ):
+        guard.snapshot( f"s{i}" )
+
+    assert [ c["label"] for c in guard.checkpoints() ] == [ "s3", "s4", "s5" ]
+
+
+# ---------------------------------------------------------------------- helpers
+
+def test_units_and_snap():
+    assert design.nm( 1.27 ) == 1_270_000
+    assert design.mm( 2_540_000 ) == 2.54
+    assert design.snap( 10.1 ) == 10.16
+    assert design.snap( -3.9 ) == -3.81
+
+
+def test_parse_pin_ref():
+    assert design.parse_pin_ref( "U1.3" ) == ( "U1", "3" )
+    assert design.parse_pin_ref( "J1:VBUS" ) == ( "J1", "VBUS" )
+    assert design.parse_pin_ref( "U2.~{RESET}" ) == ( "U2", "~{RESET}" )
+
+    with pytest.raises( ValueError ):
+        design.parse_pin_ref( "U1" )
+
+
+def test_cpl_conversion( tmp_path ):
+    raw = tmp_path / "raw.csv"
+    raw.write_text( "Ref,Val,Package,PosX,PosY,Rot,Side\n"
+                    "R1,10k,R_0603,10.5,-20.25,90.0,top\n"
+                    "U1,AMS1117,SOT-223,30,-15,180,bottom\n" )
+    out = tmp_path / "cpl.csv"
+    design._write_cpl( raw, out, "jlcpcb" )
+    lines = out.read_text().splitlines()
+    assert lines[0] == "Designator,Mid X,Mid Y,Layer,Rotation"
+    assert lines[1] == "R1,10.5000mm,-20.2500mm,Top,90.0"
+    assert lines[2].endswith( "Bottom,180" )
+
+
+def test_create_project_files( tmp_path ):
+    files = design.Design.create_project_files( tmp_path / "new", "board" )
+    assert files.pro.exists()
+
+    with pytest.raises( design.DesignError ):
+        design.Design.create_project_files( tmp_path / "new", "board" )
+
+
+# ---------------------------------------------------------------------- server surface
+
+def test_server_registers_tools():
+    from kicad_mcp.server import mcp
+
+    names = { t.name for t in asyncio.run( mcp.list_tools() ) }
+
+    for required in ( "create_project", "add_symbol", "connect_pins", "annotate", "run_erc",
+                      "update_pcb_from_schematic", "auto_place", "autoroute", "run_drc", "export_fab_package",
+                      "undo" ):
+        assert required in names
+
+
+def test_tool_without_project_reports_readable_error():
+    from mcp.server.mcpserver.exceptions import ToolError
+    from kicad_mcp import server
+
+    with pytest.raises( ToolError, match="no project is open" ):
+        server.list_symbols()
