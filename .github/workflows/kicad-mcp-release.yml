@@ -185,11 +185,20 @@ jobs:
       - name: Dependencies
         run: |
           brew update
-          brew install ninja ccache cmake pkg-config gettext wxwidgets opencascade protobuf nng libngspice glm glew \
+          brew install ninja ccache cmake pkg-config gettext wxwidgets opencascade protobuf libngspice glm glew \
             boost libgit2 cairo pixman harfbuzz freetype fontconfig sqlite zstd unixodbc poppler zint \
             glslang spirv-tools spirv-cross vulkan-headers python@3.12
           sw_vers
           echo "MACOS_MIN=$( sw_vers -productVersion | cut -d. -f1 )" >> "$GITHUB_ENV"
+      - name: NNG 1.x
+        # Homebrew has NNG 2, which drops the protocol headers KiCad's IPC layer uses; the Linux builds use 1.x too
+        run: |
+          git clone --depth 1 --branch v1.12.5 https://github.com/nanomsg/nng.git "$RUNNER_TEMP/nng"
+          cmake -S "$RUNNER_TEMP/nng" -B "$RUNNER_TEMP/nng/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DNNG_TESTS=OFF -DNNG_TOOLS=OFF -DNNG_ENABLE_NNGCAT=OFF \
+            -DCMAKE_INSTALL_PREFIX="$HOME/nng1"
+          cmake --build "$RUNNER_TEMP/nng/build"
+          cmake --install "$RUNNER_TEMP/nng/build"
       - name: Restore compiler cache
         uses: actions/cache/restore@v4
         with:
@@ -201,7 +210,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_JOB_POOLS="link=1" -DCMAKE_JOB_POOL_LINK=link \
-            -DCMAKE_PREFIX_PATH="$( brew --prefix )" \
+            -DCMAKE_PREFIX_PATH="$HOME/nng1;$( brew --prefix )" \
             -DSQLite3_ROOT="$( brew --prefix sqlite )" \
             -DNGSPICE_LIB_NAME=ngspice \
             -DCMAKE_INSTALL_PREFIX="$PWD/dist" \
@@ -211,7 +220,8 @@ jobs:
       - name: Build
         # A step timeout, not the job timeout, so the compiler cache is still saved when a cold build runs long
         timeout-minutes: 300
-        run: cmake --build build -j 3
+        # -k 0 reports every compile error in one run
+        run: cmake --build build -j 3 -- -k 0
       - name: Save compiler cache
         if: always()
         uses: actions/cache/save@v4
