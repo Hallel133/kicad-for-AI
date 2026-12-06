@@ -41,8 +41,8 @@ All coordinates and sizes are in millimetres. Schematic positions snap to a 1.27
 Every edit is transactional: it is checkpointed, validated, saved, and rolled back automatically if anything
 fails, so a failed tool call never leaves the project damaged. Use `undo` to step back.
 Typical flow: create_project -> search_symbols -> add_symbol -> connect_pins -> annotate -> run_erc ->
-update_pcb_from_schematic -> set_board_outline -> place_footprint/auto_place -> add_zone -> autoroute ->
-run_drc -> export_fab_package. Read the resource kicad://docs/agent-guide before a first design.
+update_pcb_from_schematic -> set_board_outline -> place_footprint/auto_place -> route_connection/route_nets ->
+add_zone -> run_drc -> export_fab_package. Read the resource kicad://docs/agent-guide before a first design.
 """
 
 READ_ONLY = ToolAnnotations( read_only_hint=True, destructive_hint=False )
@@ -358,6 +358,37 @@ def get_ratsnest( nets: list[str] | None = None, limit: int = 200 ) -> dict:
 # ====================================================================== routing
 
 @tool()
+def route_connection( start: str | Point, end: str | Point, layer: str | None = None,
+                      waypoints: list[list[float | str]] | None = None, width: Mm | None = None,
+                      via_diameter: Mm | None = None, via_drill: Mm | None = None, shove: bool = False,
+                      allow_partial: bool = False ) -> dict:
+    """Route one connection with KiCad's interactive router. This is the main routing tool.
+
+    *start*/*end* are pads ('U1.3', 'C4.1') or [x, y] points on existing copper of the same net (track, via).
+    The router follows clearances and net-class widths and finds its own way around obstacles; you only steer it:
+    *waypoints* are points it must pass through, as [x, y] or [x, y, 'B.Cu'] - a layer different from the current
+    one puts a via there and continues on that layer. shove=True pushes other tracks aside instead of walking
+    around them. When the end cannot be reached nothing is changed (unless allow_partial) and the result tells
+    where it got stuck and what blocks it, so you can add a waypoint or a layer change and try again.
+    """
+    return STATE.require().route_connection( start, end, layer, waypoints, width, via_diameter, via_drill, shove,
+                                             allow_partial )
+
+
+@tool()
+def route_nets( nets: list[str] | None = None, skip_nets: list[str] | None = None, width: Mm | None = None,
+                allow_vias: bool = True, shove: bool = True ) -> dict:
+    """Route every unrouted connection (or those of *nets*) shortest-first with the interactive router.
+
+    Each connection is tried directly, then on B.Cu, then shoving, then dropping to B.Cu through vias near both
+    ends. Skip nets that a copper pour will connect (e.g. skip_nets=['GND'] with a GND zone). Returns what was
+    routed and, for each failure, where it got stuck and what blocks it - route those with route_connection.
+    Route critical nets (power, high-speed, sensitive analog) yourself first.
+    """
+    return STATE.require().route_nets( nets, skip_nets, width, allow_vias, shove )
+
+
+@tool()
 def add_track( net: str, points: list[Point], width: Mm = 0.25, layer: str = "F.Cu" ) -> dict:
     """Draw a copper track along the points on a copper layer (F.Cu, B.Cu, In1.Cu ...)."""
     return STATE.require().add_track( net, points, width, layer )
@@ -384,10 +415,10 @@ def refill_zones() -> dict:
 
 @tool()
 def autoroute( max_passes: int = 100, timeout_s: int = 900, clear_existing: bool = False ) -> dict:
-    """Route all unrouted connections with the Freerouting autorouter and import the result.
+    """Route the whole board with the Freerouting autorouter (an external batch router) and import the result.
 
-    Existing tracks are kept (and treated as fixed) unless clear_existing=True. Add ground pours after routing
-    (or before, to let the router use them) and run run_drc afterwards.
+    Useful for simple boards or as a last resort; prefer route_connection / route_nets, which keep you in control.
+    Existing tracks are kept (and treated as fixed) unless clear_existing=True. Run run_drc afterwards.
     """
     return STATE.require().autoroute( max_passes, timeout_s, clear_existing )
 
@@ -463,7 +494,10 @@ Work through these steps with the kicad tools, checking results at each step:
 7. Place connectors and mounting parts with place_footprint(locked=True) at the board edge, then
    auto_place(mode='optimize') for the rest; put decoupling capacitors next to their IC pins by hand.
    render_board to check.
-8. add_zone for GND on B.Cu (and F.Cu), autoroute, then run_drc and fix every error; get_ratsnest must be empty.
+8. Route critical nets yourself with route_connection (power with wider tracks, short direct high-speed paths),
+   then route_nets(skip_nets=['GND']), add_zone GND on B.Cu and F.Cu, refill_zones, route_nets() for leftovers.
+   Fix failures from their blocked_by reports (waypoints, layer change, shove). get_ratsnest must be empty.
+   run_drc and fix every error.
 9. export_fab_package and report the produced files.
 """
 

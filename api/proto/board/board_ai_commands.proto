@@ -27,6 +27,7 @@ syntax = "proto3";
 package kiapi.board.commands;
 
 import "common/types/base_types.proto";
+import "board/board_types.proto";
 
 
 /**
@@ -130,4 +131,82 @@ message SetBoardStackupBasicResponse
 {
   uint32 copper_layer_count = 1;
   kiapi.common.types.Distance board_thickness = 2;
+}
+
+
+// ---------------------------------------------------------------------------- interactive routing
+
+enum RouterAvoidMode
+{
+  RAM_UNKNOWN    = 0;
+
+  // Walk around obstacles; existing copper is never moved (default)
+  RAM_WALKAROUND = 1;
+
+  // Push existing tracks and vias of other nets aside to make room
+  RAM_SHOVE      = 2;
+}
+
+// A point the route must pass through.  When layer differs from the layer the route is on, a via
+// is placed at this point and routing continues on the new layer.
+message RouteWaypoint
+{
+  kiapi.common.types.Vector2 position = 1;
+  optional kiapi.board.types.BoardLayer layer = 2;
+}
+
+// Where a route starts or ends: a footprint pad, or a point on existing copper of the net (a pad,
+// track or via found at that position)
+message RouteEndpoint
+{
+  oneof endpoint
+  {
+    RatsnestEndpoint pad = 1;
+    kiapi.common.types.Vector2 position = 2;
+  }
+}
+
+// Routes one connection with KiCad's interactive router (the same engine as the "Route Single
+// Track" tool): the route follows design rules and clearances, finds its own way around obstacles
+// between the given waypoints, and ends exactly on the end item.
+// Returns RouteConnectionResponse
+message RouteConnection
+{
+  kiapi.common.types.DocumentSpecifier board = 1;
+
+  RouteEndpoint start = 2;
+  RouteEndpoint end = 3;
+
+  // Layer to start on.  Defaults to the start pad's layer for single-layer pads, otherwise F.Cu.
+  optional kiapi.board.types.BoardLayer layer = 4;
+
+  repeated RouteWaypoint waypoints = 5;
+
+  // Defaults come from the net class and board design rules
+  optional kiapi.common.types.Distance track_width = 6;
+  optional kiapi.common.types.Distance via_diameter = 7;
+  optional kiapi.common.types.Distance via_drill = 8;
+
+  RouterAvoidMode avoid_mode = 9;
+
+  // Keep the part of the route that was placed even when the end could not be reached
+  bool allow_partial = 10;
+}
+
+message RouteConnectionResponse
+{
+  // True when the route ends on the end item
+  bool completed = 1;
+
+  repeated kiapi.common.types.KIID created_items = 2;
+
+  // Where the route stopped (the end item when completed, the blocking point otherwise)
+  kiapi.common.types.Vector2 reached = 3;
+
+  kiapi.common.types.Distance length = 4;
+  int32 via_count = 5;
+
+  // Why routing stopped early; references of the items near the blocking point when known
+  string message = 6;
+  repeated string blocked_by = 7;
 }

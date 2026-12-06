@@ -808,6 +808,126 @@ class Design:
 
     # ================================================================== routing
 
+    def _endpoint( self, spec, msg ) -> None:
+        """Fill a RouteEndpoint from 'REF.PAD' or [x, y]."""
+        if isinstance( spec, str ):
+            ref, pad = parse_pin_ref( spec )
+            msg.pad.reference = ref
+            msg.pad.pad = pad
+        else:
+            msg.position.CopyFrom( vec( float( spec[0] ), float( spec[1] ) ) )
+
+    def _route_once( self, start, end, layer: str | None = None, waypoints: list | None = None,
+                     width: float | None = None, via_diameter: float | None = None, via_drill: float | None = None,
+                     shove: bool = False, allow_partial: bool = False ) -> dict:
+        req = bai.RouteConnection( avoid_mode=bai.RAM_SHOVE if shove else bai.RAM_WALKAROUND,
+                                   allow_partial=allow_partial )
+        req.board.CopyFrom( self.pcb )
+        self._endpoint( start, req.start )
+        self._endpoint( end, req.end )
+
+        if layer:
+            req.layer = _layer( layer )
+
+        for wp in waypoints or []:
+            w = req.waypoints.add()
+            w.position.CopyFrom( vec( float( wp[0] ), float( wp[1] ) ) )
+
+            if len( wp ) > 2 and wp[2]:
+                w.layer = _layer( str( wp[2] ) )
+
+        if width is not None:
+            req.track_width.value_nm = nm( width )
+
+        if via_diameter is not None:
+            req.via_diameter.value_nm = nm( via_diameter )
+
+        if via_drill is not None:
+            req.via_drill.value_nm = nm( via_drill )
+
+        resp = self.call( req, bai.RouteConnectionResponse, timeout_ms=300_000 )
+        return { "completed": resp.completed, "reached": pt( resp.reached ), "length_mm": mm( resp.length.value_nm ),
+                 "vias": resp.via_count, "message": resp.message, "blocked_by": list( resp.blocked_by ),
+                 "ids": [ i.value for i in resp.created_items ] }
+
+    def route_connection( self, start, end, layer: str | None = None, waypoints: list | None = None,
+                          width: float | None = None, via_diameter: float | None = None,
+                          via_drill: float | None = None, shove: bool = False, allow_partial: bool = False ) -> dict:
+        # Each route is pushed to the board at once (no client commit), so later routes see it
+        with self.guard.edit( f"route {start} -> {end}", None, commit=False ):
+            result = self._route_once( start, end, layer, waypoints, width, via_diameter, via_drill, shove,
+                                       allow_partial )
+
+        return result
+
+    def route_nets( self, nets: list[str] | None = None, skip_nets: list[str] | None = None,
+                    width: float | None = None, allow_vias: bool = True, shove: bool = True,
+                    max_connections: int = 300 ) -> dict:
+        """Route unrouted connections one at a time, shortest first, trying progressively harder strategies."""
+        skip = set( skip_nets or [] )
+        routed: list[dict] = []
+        failed: dict[str, dict] = {}
+
+        with self.guard.edit( "route nets", None, commit=False ):
+            for _ in range( max_connections ):
+                pending = [ c for c in self.ratsnest( nets, limit=10_000 )["connections"]
+                            if c["net"] not in skip and f"{c['from']}>{c['to']}" not in failed ]
+
+                if not pending:
+                    break
+
+                conn = min( pending, key=lambda c: c["length_mm"] )
+                key = f"{conn['from']}>{conn['to']}"
+                start = conn["from"] if "." in conn["from"] and not conn["from"].startswith( "(" ) else conn["from_at"]
+                end = conn["to"] if "." in conn["to"] and not conn["to"].startswith( "(" ) else conn["to_at"]
+                result = None
+
+                for attempt in self._route_strategies( conn, allow_vias, shove ):
+                    try:
+                        result = self._route_once( start, end, width=width, **attempt )
+                    except ApiError as e:
+                        result = { "completed": False, "message": str( e ), "blocked_by": [] }
+
+                    if result["completed"]:
+                        routed.append( { "net": conn["net"], "from": conn["from"], "to": conn["to"],
+                                         "length_mm": result["length_mm"], "vias": result["vias"] } )
+                        break
+
+                if not result or not result["completed"]:
+                    failed[key] = { "net": conn["net"], "from": conn["from"], "to": conn["to"],
+                                    "from_at": conn["from_at"], "to_at": conn["to_at"],
+                                    "message": result["message"] if result else "",
+                                    "blocked_by": result.get( "blocked_by", [] ) if result else [] }
+
+        remaining = self.ratsnest( nets )
+        return { "routed": len( routed ), "routes": routed[:100], "failed": list( failed.values() ),
+                 "unrouted_remaining": remaining["total_unrouted"], "per_net": remaining["per_net"] }
+
+    def _route_strategies( self, conn: dict, allow_vias: bool, shove: bool ):
+        """Attempts for one connection, from simplest to most invasive."""
+        yield {}
+        yield { "layer": "B.Cu" }
+
+        if shove:
+            yield { "shove": True }
+
+        if not allow_vias:
+            return
+
+        ( x1, y1 ), ( x2, y2 ) = conn["from_at"], conn["to_at"]
+        dx, dy = x2 - x1, y2 - y1
+        length = max( ( dx * dx + dy * dy ) ** 0.5, 1e-6 )
+        ux, uy = dx / length, dy / length
+        offset = min( 1.6, length / 3 )
+
+        # Drop to the bottom layer next to each end, sliding the vias sideways if there is no room
+        for side in ( 0.0, 1.0, -1.0, 2.0, -2.0 ):
+            px, py = -uy * side, ux * side
+            a = [ round( x1 + ux * offset + px, 3 ), round( y1 + uy * offset + py, 3 ) ]
+            b = [ round( x2 - ux * offset + px, 3 ), round( y2 - uy * offset + py, 3 ) ]
+            yield { "layer": "F.Cu", "waypoints": [ [ *a, "B.Cu" ], [ *b, "F.Cu" ] ] }
+
+
     def add_track( self, net: str, points: list[list[float]], width: float = 0.25, layer: str = "F.Cu" ) -> dict:
         if len( points ) < 2:
             raise DesignError( "a track needs at least two points" )
@@ -1069,6 +1189,13 @@ def _any_id( any_msg ) -> str:
         return item.id.value
 
     return ""
+
+
+def _layer( name: str ) -> int:
+    if name not in LAYER_NAMES:
+        raise DesignError( f"unknown copper layer {name}; use F.Cu, B.Cu or In1.Cu ... In30.Cu" )
+
+    return LAYER_NAMES[name]
 
 
 def _enum_name( msg, field: str ) -> str:

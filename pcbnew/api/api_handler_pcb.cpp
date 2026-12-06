@@ -186,6 +186,7 @@ API_HANDLER_PCB::API_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext, PCB_EDI
             &API_HANDLER_PCB::handleAutoplaceFootprints );
     registerHandler<SetBoardStackupBasic, SetBoardStackupBasicResponse>(
             &API_HANDLER_PCB::handleSetBoardStackupBasic );
+    registerHandler<RouteConnection, RouteConnectionResponse>( &API_HANDLER_PCB::handleRouteConnection );
 
     registerHandler<GetVariants, VariantsResponse>( &API_HANDLER_PCB::handleGetVariants );
     registerHandler<AddVariant, Empty>( &API_HANDLER_PCB::handleAddVariant );

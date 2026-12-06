@@ -15,6 +15,8 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
+from kicad_mcp import kicadenv
+
 
 @dataclass
 class RunResult:
@@ -23,8 +25,9 @@ class RunResult:
     output: str
 
 
-def run( args: list[str], cwd: pathlib.Path | None = None, timeout: float = 600 ) -> RunResult:
-    env = dict( os.environ )
+def run( args: list[str], cwd: pathlib.Path | None = None, timeout: float = 600,
+         env: dict[str, str] | None = None ) -> RunResult:
+    env = dict( env if env is not None else os.environ )
     env.setdefault( "QT_QPA_PLATFORM", "offscreen" )
 
     try:
@@ -42,7 +45,7 @@ class KiCadCli:
         self.cli = cli
 
     def __call__( self, *args: str, cwd: pathlib.Path | None = None, timeout: float = 600 ) -> RunResult:
-        return run( [ self.cli, *args ], cwd=cwd, timeout=timeout )
+        return run( [ self.cli, *args ], cwd=cwd, timeout=timeout, env=kicadenv.prepare( self.cli ) )
 
     # ------------------------------------------------------------------ renders
 
@@ -151,7 +154,9 @@ def run_freerouting( dsn: pathlib.Path, ses: pathlib.Path, max_passes: int = 100
                                      "FREEROUTING_JAR to freerouting.jar" )
 
     args = [ java, "-Djava.awt.headless=true", "-jar", jar, "-de", str( dsn ), "-do", str( ses ),
-             "-mp", str( max_passes ), "-mt", str( threads ), "--gui.enabled=false" ]
+             "-mp", str( max_passes ), "-mt", str( threads ), "--gui.enabled=false",
+             # Keep the router offline: no usage analytics, no API server
+             "--usage_and_diagnostic_data.disable_analytics=true", "--api_server.enabled=false" ]
     result = run( args, cwd=dsn.parent, timeout=timeout )
 
     if result.ok and not ses.exists():

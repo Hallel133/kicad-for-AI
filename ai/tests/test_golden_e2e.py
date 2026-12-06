@@ -8,7 +8,7 @@
 """End-to-end: build a USB-C powered 3.3 V regulator board from an empty folder to a fab package.
 
 Uses only the MCP tool functions. Needs a kicad-cli from this fork (with `api-server`) and the KiCad libraries;
-the autorouting step also needs Java and Freerouting.
+Freerouting (Java) is used only as a fallback.
 """
 
 import os
@@ -34,6 +34,7 @@ def _have_api_server() -> bool:
 pytestmark = [ pytest.mark.e2e,
                pytest.mark.skipif( not _have_api_server(), reason="kicad-cli with api-server not available" ) ]
 
+# Freerouting is only a fallback for connections the interactive router leaves
 HAVE_ROUTER = runners.find_freerouting() is not None and shutil.which( "java" ) is not None \
               and not os.environ.get( "KICAD_MCP_SKIP_AUTOROUTE" )
 
@@ -122,14 +123,22 @@ def test_full_flow( project ):
     assert server.render_board( "top" )
 
     # ---------------------------------------------------------------- routing and checks
+    # The agent's way: interactive-router routes for the signal and power nets, pours for ground
+    result = server.route_nets( skip_nets=[ "GND" ] )
+    assert result["routed"] > 0, result
+
     server.add_zone( "GND", layer="B.Cu" )
     server.add_zone( "GND", layer="F.Cu" )
+    server.refill_zones()
 
-    if not HAVE_ROUTER:
-        pytest.skip( "Freerouting not available; schematic, sync and placement verified" )
+    # Ground pads the pours could not reach get tracks too
+    if server.get_ratsnest()["total_unrouted"]:
+        server.route_nets()
 
-    routed = server.autoroute( max_passes=60, timeout_s=600 )
-    assert routed["unrouted_after"] == 0, routed
+    if server.get_ratsnest()["total_unrouted"] and HAVE_ROUTER:
+        server.autoroute( max_passes=60, timeout_s=600 )
+
+    assert server.get_ratsnest()["total_unrouted"] == 0, server.get_ratsnest()
 
     drc = server.run_drc()
     assert drc["unrouted"] == 0

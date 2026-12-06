@@ -191,6 +191,9 @@ private:
     HANDLER_RESULT<kiapi::board::commands::SetBoardStackupBasicResponse>
     handleSetBoardStackupBasic( const HANDLER_CONTEXT<kiapi::board::commands::SetBoardStackupBasic>& aCtx );
 
+    HANDLER_RESULT<kiapi::board::commands::RouteConnectionResponse>
+    handleRouteConnection( const HANDLER_CONTEXT<kiapi::board::commands::RouteConnection>& aCtx );
+
     HANDLER_RESULT<kiapi::common::commands::PlaceFromLibraryResponse> handlePlaceFootprintFromLibrary(
             const HANDLER_CONTEXT<kiapi::board::commands::PlaceFootprintFromLibrary>& aCtx );
 

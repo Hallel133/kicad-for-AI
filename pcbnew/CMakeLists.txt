@@ -510,6 +510,7 @@ set( PCBNEW_CLASS_SRCS
     api/api_handler_footprint.cpp
     api/api_handler_pcb.cpp
     api/api_handler_pcb_ai.cpp
+    api/api_handler_pcb_route.cpp
     api/api_handler_pcb_tasks.cpp
     api/footprint_context.cpp
     api/headless_pcb_context.cpp

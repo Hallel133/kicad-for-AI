@@ -20,6 +20,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
+from kicad_mcp import kicadenv
 from kicad_mcp.client import KiCadClient, TransportError
 from kicad_mcp._proto.common import envelope_pb2
 from kicad_mcp._proto.common.commands import editor_commands_pb2, project_commands_pb2
@@ -121,9 +122,8 @@ class KiCadSession:
             self.log_path = state / "api-server.log"
             log = open( self.log_path, "ab" )
 
-            env = dict( os.environ )
-            # Never let a headless server try to talk to a display
-            env.setdefault( "QT_QPA_PLATFORM", "offscreen" )
+            # Private configuration with library tables; never talks to a display
+            env = kicadenv.prepare( self.cli )
 
             self.proc = subprocess.Popen(
                     [ self.cli, "api-server", "--socket", str( self._socket ) ],

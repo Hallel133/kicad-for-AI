@@ -29,8 +29,16 @@
 - `render_board` after placement; overlapping courtyards show up in `run_drc` too.
 
 ## Routing
-- A full-board GND pour on B.Cu (`add_zone(net="GND", layer="B.Cu")`) removes most ground routing.
-- `autoroute` uses Freerouting and keeps existing tracks. Route sensitive nets by hand first with `add_track`.
+- You route; KiCad's interactive router does the geometry. `route_connection("U1.2", "C3.1")` routes one
+  connection exactly like a click-route in KiCad: clearances and net-class widths are respected, obstacles are
+  walked around, and the track ends exactly on the pad.
+- Steer with waypoints: `[x, y]` to pass through a point, `[x, y, "B.Cu"]` to drop through a via there.
+- A blocked route changes nothing and reports `reached` and `blocked_by`; add a waypoint around the obstacle,
+  try the other layer, or `shove=True`.
+- Order: critical nets by hand first (power paths with wider tracks, crystals, USB/high-speed pairs short and
+  direct), then `route_nets(skip_nets=["GND"])` for the rest, then GND pours (`add_zone`) on both layers and
+  `refill_zones`, then `route_nets()` again for ground pads the pour could not reach.
+- `get_ratsnest` lists what is left. `autoroute` (Freerouting) is a last resort for simple boards.
 - Finish when `run_drc` reports 0 errors and 0 unrouted.
 
 ## Safety

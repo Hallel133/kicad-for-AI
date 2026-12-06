@@ -18,10 +18,11 @@ MCP client ──stdio/HTTP──> kicad-mcp (Python) ──protobuf/NNG──> 
 | Problem | What kicad-mcp does |
 |---|---|
 | Agents corrupt documents | Every edit runs as a transaction. The project files are checkpointed, the edit runs inside an API commit, then the result is saved and validated. Any failure drops the commit and restores the checkpoint. `undo` restores any earlier checkpoint. |
-| Features that only exist in the GUI | New headless C++ commands: annotate, connect pins to a net, wiring cleanup with junctions, ratsnest query, autoplacement, stackup and layer count, s-expression paste of tracks, vias and zones. |
+| Features that only exist in the GUI | New headless C++ commands: annotate, connect pins to a net, wiring cleanup with junctions, ratsnest query, autoplacement, stackup and layer count, headless interactive routing (PNS), s-expression paste of tracks, vias and zones. |
 | Drawing wires is error-prone | `connect_pins(net, ["U1.VIN", "C1.1"])` puts an exact stub and label on each pin, oriented away from the body, using the pin's real position from KiCad. |
 | Agents can't see what they made | `render_schematic` and `render_board` (2D or 3D) return images. |
-| Finishing the board | `autoroute` (Freerouting), `run_drc` with schematic parity and unrouted count, then `export_fab_package` for JLCPCB or PCBWay: Gerbers, drill, BOM, CPL, PDF, STEP, plus a copy downgraded for KiCad 10 or 9. |
+| Routing a real board | The agent routes and KiCad's own interactive router (PNS) does the geometry, headless. `route_connection("U1.2", "C3.1", waypoints=[[x, y, "B.Cu"]])` is a click-route: DRC-clean, it walks around obstacles or shoves them, and it reports exactly where and why it is blocked. `route_nets` routes the rest shortest-first with fallback strategies. Freerouting (`autoroute`) is only a last resort for simple boards. |
+| Finishing the board | `run_drc` with schematic parity and unrouted count, then `export_fab_package` for JLCPCB or PCBWay: Gerbers, drill, BOM, CPL, PDF, STEP, plus a copy downgraded for KiCad 10 or 9. |
 
 ## Tools
 
@@ -33,7 +34,7 @@ MCP client ──stdio/HTTP──> kicad-mcp (Python) ──protobuf/NNG──> 
 | Checks | `run_erc`, `run_drc` |
 | Board | `update_pcb_from_schematic`, `set_board_outline`, `set_stackup`, `set_design_rules`, `set_netclass` |
 | Placement | `list_footprints`, `place_footprint`, `auto_place`, `get_ratsnest` |
-| Routing | `add_track`, `add_via`, `add_zone`, `refill_zones`, `autoroute`, `delete_tracks` |
+| Routing | `route_connection`, `route_nets`, `add_track`, `add_via`, `add_zone`, `refill_zones`, `delete_tracks`, `autoroute` |
 | Visual | `render_schematic`, `render_board` |
 | Output | `export_fab_package` |
 | History | `list_checkpoints`, `undo` |
