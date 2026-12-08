@@ -120,6 +120,31 @@ claude mcp add kicad --env KICAD_CLI=/opt/kicad-ai/bin/kicad-cli -- kicad-mcp
 
 **HTTP** (shared or remote): run `kicad-mcp --http 8765`, then connect clients to `http://host:8765/mcp`.
 
+## Keeping token use down
+
+The server is built to be cheap to drive:
+
+- Results are compact JSON, rounded to 1 um, without empty fields or a duplicate structured copy.
+- `run_drc` / `run_erc` return counts per violation type plus three examples of each. `type=...` or
+  `detail="full"` give more. `route_nets` returns counts and failures only. `list_footprints` leaves pads out
+  unless `include_pads=True`. `get_ratsnest` lists 30 connections by default.
+- Tool schemas carry no titles or null branches, and the docstrings are short. Long guidance is in the
+  `kicad://docs/agent-guide` resource, which the agent reads once.
+- Renders are sized to stay under the image token cap: schematics at 100 dpi, one page per call, and 3D views
+  at 1000x750. `high_res=True` gives the full size.
+
+What you can do in the client:
+
+| Where | What |
+|---|---|
+| Claude Code | `/cost` shows what a session has used. `/compact` between design phases (schematic, placement, routing) drops old tool results. `/clear` before starting another board. |
+| Claude Code | Routine steps (wiring, routing retries) run fine on a smaller model: `/model`. |
+| Any client | Disable MCP servers you are not using: each one's tool definitions are sent with every request. |
+| Prompt | Ask for renders only at milestones, and for batch tools (`route_nets`, `connect_pins` with many pins). |
+
+`python3 tests/measure_tokens.py --golden` prints the size of the tool definitions and of every result during the
+golden test.
+
 ## Files written to a project
 
 | Path | Content |

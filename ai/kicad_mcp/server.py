@@ -43,6 +43,7 @@ fails, so a failed tool call never leaves the project damaged. Use `undo` to ste
 Typical flow: create_project -> search_symbols -> add_symbol -> connect_pins -> annotate -> run_erc ->
 update_pcb_from_schematic -> set_board_outline -> place_footprint/auto_place -> route_connection/route_nets ->
 add_zone -> run_drc -> export_fab_package. Read the resource kicad://docs/agent-guide before a first design.
+Results stay in context: prefer batch tools, filters (references=, nets=, type=) and renders only at milestones.
 """
 
 READ_ONLY = ToolAnnotations( read_only_hint=True, destructive_hint=False )
@@ -90,8 +91,69 @@ STATE = State()
 mcp = MCPServer( name="kicad", title="KiCad for AI agents", instructions=INSTRUCTIONS, version=__version__ )
 
 
+def _compact( value ):
+    """Round floats to 1 um and drop empty values, so results cost fewer tokens."""
+    if isinstance( value, float ):
+        value = round( value, 3 )
+        return int( value ) if value.is_integer() else value
+
+    if isinstance( value, dict ):
+        return { k: _compact( v ) for k, v in value.items() if v is not None and v != [] and v != {} }
+
+    if isinstance( value, ( list, tuple ) ):
+        return [ _compact( v ) for v in value ]
+
+    return value
+
+
+def to_text( result ) -> str:
+    """Serialize a tool result as compact JSON (the SDK default is indented: about 40% more tokens)."""
+    return json.dumps( _compact( result ), separators=( ",", ":" ), ensure_ascii=False, default=str )
+
+
+def _slim_schema( node ):
+    """Shrink a tool's input schema: no titles, and `X | None` written as plain X (omitted means None)."""
+    if isinstance( node, list ):
+        return [ _slim_schema( n ) for n in node ]
+
+    if not isinstance( node, dict ):
+        return node
+
+    node = { k: _slim_schema( v ) for k, v in node.items() if not ( k == "title" and isinstance( v, str ) ) }
+    options = node.get( "anyOf" )
+
+    if options and { "type": "null" } in options:
+        rest = [ o for o in options if o != { "type": "null" } ]
+        del node["anyOf"]
+
+        if len( rest ) == 1:
+            node = rest[0] | node
+        else:
+            node["anyOf"] = rest
+
+        if "default" in node and node["default"] is None:
+            del node["default"]
+
+    # Every length is in mm, which the server instructions already say
+    if node.get( "description" ) == "millimetres":
+        del node["description"]
+
+    return node
+
+
+def _is_image_result( result ) -> bool:
+    return isinstance( result, Image ) or ( isinstance( result, list ) and any( isinstance( r, Image )
+                                                                                 for r in result ) )
+
+
 def tool( annotations: ToolAnnotations = EDIT ):
-    """Register a tool that runs serialized and turns domain failures into readable tool errors."""
+    """Register a tool that runs serialized and turns domain failures into readable tool errors.
+
+    The decorated function keeps returning Python objects for in-process callers (tests). The copy registered
+    with MCP returns compact JSON text, without a duplicate structured copy, and has a slimmed input schema:
+    tool definitions are sent with every model request and results stay in the conversation, so both are
+    paid for again and again.
+    """
 
     def wrap( fn ):
         @functools.wraps( fn )
@@ -105,7 +167,15 @@ def tool( annotations: ToolAnnotations = EDIT ):
                          FileNotFoundError, RuntimeError ) as e:
                     raise ToolError( str( e ) ) from e
 
-        return mcp.tool( annotations=annotations )( run )
+        @functools.wraps( fn )
+        def serve( *args, **kwargs ):
+            result = run( *args, **kwargs )
+            return result if _is_image_result( result ) else to_text( result )
+
+        mcp.tool( annotations=annotations, structured_output=False )( serve )
+        registered = mcp._tool_manager.get_tool( fn.__name__ )
+        registered.parameters = _slim_schema( registered.parameters )
+        return run
 
     return wrap
 
@@ -149,11 +219,7 @@ def close_project() -> dict:
 
 @tool( READ_ONLY )
 def search_symbols( query: str, limit: int = 15, library: str | None = None ) -> list[dict]:
-    """Full-text search of the schematic symbol libraries (name, description, keywords).
-
-    Example queries: 'LDO 3.3V SOT-223', 'USB C receptacle', 'LED', 'resistor'.
-    Returns lib_id values to pass to add_symbol.
-    """
+    """Full-text search of symbol libraries, e.g. 'LDO 3.3V SOT-223'. Returns lib_ids for add_symbol."""
     return STATE.lib.search_symbols( query, limit, library )
 
 
@@ -182,11 +248,9 @@ def get_footprint_info( lib_id: str ) -> dict:
 def add_symbol( lib_id: str, x: Mm, y: Mm, rotation: Literal[0, 90, 180, 270] = 0, reference: str | None = None,
                 value: str | None = None, footprint: str | None = None, unit: int = 1,
                 fields: dict[str, str] | None = None ) -> dict:
-    """Place a library symbol on the schematic.
+    """Place a library symbol. footprint: 'Lib:Name' (default: the symbol's). fields: e.g. {"LCSC": "C6186"}.
 
-    *footprint* is 'Library:Footprint'; the symbol's default footprint is used when omitted. *fields* sets extra
-    fields such as {"LCSC": "C6186", "MPN": "AMS1117-3.3"}. Returns the placed symbol with every pin's absolute
-    position, exit direction and net, ready for connect_pins. Leave *reference* empty and call annotate later.
+    Returns its pins with positions. Leave reference empty and annotate later.
     """
     return STATE.require().add_symbol( lib_id, x, y, rotation, reference, value, footprint, unit, fields )
 
@@ -214,12 +278,9 @@ def get_symbol_pins( references: list[str] ) -> list[dict]:
 @tool()
 def connect_pins( net: str, pins: list[str], style: Literal["label", "global", "power"] = "label",
                   stub_mm: Mm = 2.54 ) -> dict:
-    """Connect pins to a named net. This is the reliable way to wire a schematic.
+    """Connect pins (e.g. ["U1.3", "J1.VBUS"]) to a net with stub wires and labels: the way to wire.
 
-    *pins* are 'REF.PIN' strings using pin numbers or names, e.g. ["U1.3", "C1.1", "J1.VBUS"]. Each pin gets a
-    short wire stub and a net label pointing away from the symbol, so nothing has to be routed by hand.
-    style='power' places a power symbol (GND, +3V3, +5V, VCC ...) instead of a label; use it for supply rails.
-    style='global' places global labels (needed only for multi-sheet designs).
+    style='power' for supply rails (GND, +3V3 ...), 'global' only for multi-sheet designs.
     """
     return STATE.require().connect( net, pins, style, stub_mm )
 
@@ -256,9 +317,9 @@ def cleanup_wiring() -> dict:
 
 
 @tool( READ_ONLY )
-def get_netlist() -> dict:
-    """Current schematic connectivity: every net with its REF.PIN members, plus unconnected pins."""
-    return STATE.require().netlist()
+def get_netlist( nets: list[str] | None = None ) -> dict:
+    """Schematic connectivity: nets with their REF.PIN members (all, or only *nets*), plus unconnected pins."""
+    return STATE.require().netlist( nets )
 
 
 @tool( DESTRUCTIVE )
@@ -269,16 +330,23 @@ def delete_items( ids: list[str], document: Literal["schematic", "board"] = "sch
 
 # ====================================================================== verification
 
+Detail = Literal["summary", "full"]
+
+
 @tool( READ_ONLY )
-def run_erc() -> dict:
-    """Electrical rules check of the schematic. Returns error/warning counts and each violation with location."""
-    return STATE.require().run_erc()
+def run_erc( detail: Detail = "summary", type: str | None = None ) -> dict:
+    """Electrical rules check: counts per violation type and a few examples of each.
+
+    type='pin_not_connected' (a by_type key) or detail='full' lists more.
+    """
+    return STATE.require().run_erc( detail, type )
 
 
 @tool()
-def run_drc( schematic_parity: bool = True, refill_zones: bool = True ) -> dict:
-    """Design rules check of the board (refills zones first). Also reports the number of unrouted connections."""
-    return STATE.require().run_drc( schematic_parity, refill_zones )
+def run_drc( schematic_parity: bool = True, refill_zones: bool = True, detail: Detail = "summary",
+             type: str | None = None ) -> dict:
+    """Design rules check (refills zones first), with the unrouted count; summary as in run_erc."""
+    return STATE.require().run_drc( schematic_parity, refill_zones, detail, type )
 
 
 # ====================================================================== schematic -> board
@@ -309,10 +377,7 @@ def set_design_rules( min_clearance: Mm | None = None, min_track_width: Mm | Non
                       min_via_diameter: Mm | None = None, min_via_drill: Mm | None = None,
                       min_annular_ring: Mm | None = None, copper_edge_clearance: Mm | None = None,
                       min_hole_clearance: Mm | None = None, min_thermal_spokes: int | None = None ) -> dict:
-    """Set board-wide minimum design rules, e.g. a fab's capabilities (JLCPCB: 0.127 clearance/track, 0.3 drill).
-
-    min_thermal_spokes is the fewest thermal relief spokes a pad may have to a pour (KiCad default 2).
-    """
+    """Set board-wide minimum design rules (a fab's capabilities). min_thermal_spokes: KiCad default 2."""
     return STATE.require().set_design_rules( min_clearance, min_track_width, min_via_diameter, min_via_drill,
                                              min_annular_ring, copper_edge_clearance, min_hole_clearance,
                                              min_thermal_spokes )
@@ -322,16 +387,8 @@ def set_design_rules( min_clearance: Mm | None = None, min_track_width: Mm | Non
 def set_custom_rule( name: str, condition: str, constraint: str, min: float | None = None,
                      opt: float | None = None, max: float | None = None, layer: str | None = None,
                      severity: str | None = None ) -> dict:
-    """Add or replace (by name) a scoped custom DRC rule, written to the project's .kicad_dru file.
-
-    Use it to relax or tighten one constraint for some items only, instead of changing the board-wide
-    minimum. condition is a KiCad rule expression over items A and B, e.g.
-    "A.Parent == 'J1' || B.Parent == 'J1'", "A.NetClass == 'Power'", "A.Type == 'Via'".
-    constraint is a numeric constraint name: clearance, hole_clearance, hole_to_hole, edge_clearance,
-    track_width, via_diameter, hole_size, annular_width, courtyard_clearance, silk_clearance,
-    thermal_relief_gap, thermal_spoke_width, min_resolved_spokes, length, skew, diff_pair_gap ...
-    Values are in mm, except counts (min_resolved_spokes, via_count). layer is optional: "outer", "inner"
-    or a layer name. severity: error (default), warning, info or ignore.
+    """Add or replace (by name) a scoped custom DRC rule, e.g. condition "A.Parent == 'J1' || B.Parent == 'J1'",
+    constraint 'hole_clearance', min=0.15. Syntax and constraint names: kicad://docs/agent-guide.
     """
     return STATE.require().set_custom_rule( name, condition, constraint, min, opt, max, layer, severity )
 
@@ -359,9 +416,9 @@ def set_netclass( name: str, nets: list[str] | None = None, clearance: Mm | None
 # ====================================================================== placement
 
 @tool( READ_ONLY )
-def list_footprints() -> list[dict]:
-    """Footprints on the board with position, rotation, side, lock state and pads with their nets."""
-    return STATE.require().list_footprints()
+def list_footprints( references: list[str] | None = None, include_pads: bool = False ) -> list[dict]:
+    """Footprints (all, or *references*) with position, rotation, side, lock state and bbox; pads on request."""
+    return STATE.require().list_footprints( references, include_pads )
 
 
 @tool()
@@ -374,18 +431,16 @@ def place_footprint( reference: str, x: Mm, y: Mm, rotation: float | None = None
 @tool()
 def auto_place( references: list[str] | None = None, mode: Literal["spread", "optimize"] = "optimize",
                 gap_mm: Mm = 1.0 ) -> dict:
-    """Place unlocked footprints automatically.
+    """Place unlocked footprints: 'optimize' inside the outline (short ratsnest), 'spread' beside the board.
 
-    mode='optimize' runs KiCad's placement optimizer inside the board outline (minimises ratsnest length);
-    mode='spread' just packs them next to the board without overlaps. Lock hand-placed parts (connectors,
-    mounting holes) with place_footprint(locked=True) first.
+    Lock hand-placed parts first with place_footprint(locked=True).
     """
     return STATE.require().auto_place( references, mode, None, gap_mm )
 
 
 @tool( READ_ONLY )
-def get_ratsnest( nets: list[str] | None = None, limit: int = 200 ) -> dict:
-    """Unrouted connections (pad to pad, with positions and length) and the unrouted count per net."""
+def get_ratsnest( nets: list[str] | None = None, limit: int = 30 ) -> dict:
+    """Unrouted count per net and the first *limit* connections (pad to pad, positions, length)."""
     return STATE.require().ratsnest( nets, limit )
 
 
@@ -396,16 +451,10 @@ def route_connection( start: str | Point, end: str | Point, layer: str | None = 
                       waypoints: list[list[float | str]] | None = None, width: Mm | None = None,
                       via_diameter: Mm | None = None, via_drill: Mm | None = None, shove: bool = False,
                       allow_partial: bool = False, end_with_via: bool = False ) -> dict:
-    """Route one connection with KiCad's interactive router. This is the main routing tool.
+    """Route one connection with KiCad's interactive router (clearance-aware, walks around obstacles).
 
-    *start*/*end* are pads ('U1.3', 'C4.1') or [x, y] points on existing copper of the same net (track, via).
-    The router follows clearances and net-class widths and finds its own way around obstacles; you only steer it:
-    *waypoints* are points it must pass through, as [x, y] or [x, y, 'B.Cu'] - a layer different from the current
-    one puts a via there and continues on that layer. shove=True pushes other tracks aside instead of walking
-    around them. When the end cannot be reached nothing is changed (unless allow_partial) and the result tells
-    where it got stuck and what blocks it, so you can add a waypoint or a layer change and try again.
-    end_with_via=True ends at the [x, y] *end* point with a through via instead of on copper there: use it to fan a
-    pad out to a ground or power pour on the other layer.
+    start/end: pads ('U1.3') or [x, y] on same-net copper. waypoints: [x, y] or [x, y, 'B.Cu'] (via there).
+    If blocked, nothing changes and the result says where and why. end_with_via: fan out to a pour via.
     """
     return STATE.require().route_connection( start, end, layer, waypoints, width, via_diameter, via_drill, shove,
                                              allow_partial, end_with_via )
@@ -413,17 +462,13 @@ def route_connection( start: str | Point, end: str | Point, layer: str | None = 
 
 @tool()
 def route_nets( nets: list[str] | None = None, skip_nets: list[str] | None = None, width: Mm | None = None,
-                allow_vias: bool = True, shove: bool = True ) -> dict:
-    """Route every unrouted connection (or those of *nets*) shortest-first with the interactive router.
+                allow_vias: bool = True, shove: bool = True, detail: Detail = "summary" ) -> dict:
+    """Route all unrouted connections (or those of nets) shortest-first, escalating strategies.
 
-    Each connection is tried directly, then on B.Cu, then shoving, then with sideways doglegs, then dropping to B.Cu
-    through vias near both ends. A route only counts when the ratsnest shrinks. For a net with a pour, an island
-    gets a stitching via and a pad that cannot reach the pour gets a fanout track to a via. Skip nets that a
-    copper pour will connect (e.g. skip_nets=['GND'] with a GND zone) on the first pass. Returns what was
-    routed and, for each failure, where it got stuck and what blocks it - route those with route_connection.
-    Route critical nets (power, high-speed, sensitive analog) yourself first.
+    Skip pour nets on the first pass (skip_nets=['GND']). Returns counts and each failure with what blocks it;
+    detail='full' also lists every route made.
     """
-    return STATE.require().route_nets( nets, skip_nets, width, allow_vias, shove )
+    return STATE.require().route_nets( nets, skip_nets, width, allow_vias, shove, detail=detail )
 
 
 @tool()
@@ -435,22 +480,14 @@ def add_track( net: str, points: list[Point], width: Mm = 0.25, layer: str = "F.
 @tool()
 def add_via( net: str, x: Mm, y: Mm, diameter: Mm | None = None, drill: Mm | None = None,
              search_radius: Mm = 0.0 ) -> dict:
-    """Place a through via on a net, checked for clearance like the interactive router does.
-
-    With search_radius > 0 the via moves to the nearest free spot within that distance (stitching vias). Sizes
-    default to the net class.
-    """
+    """Place a clearance-checked through via; search_radius > 0 moves it to the nearest free spot."""
     return STATE.require().add_via( net, x, y, diameter, drill, search_radius )
 
 
 @tool()
 def add_zone( net: str, layer: str = "B.Cu", polygon: list[Point] | None = None, clearance: Mm = 0.3,
               min_width: Mm = 0.25, priority: int = 0, pad_connection: str = "thermal_tht" ) -> dict:
-    """Add a copper pour (e.g. GND on B.Cu). Without a polygon it covers the whole board outline.
-
-    pad_connection: 'thermal_tht' (thermal reliefs on through-hole pads, solid on SMD; default), 'thermal',
-    'solid' or 'none'.
-    """
+    """Add a copper pour (default: whole outline). pad_connection: thermal_tht, thermal, solid or none."""
     return STATE.require().add_zone( net, layer, polygon, clearance, min_width, priority=priority,
                                      pad_connection=pad_connection )
 
@@ -463,11 +500,7 @@ def refill_zones() -> dict:
 
 @tool()
 def autoroute( max_passes: int = 100, timeout_s: int = 900, clear_existing: bool = False ) -> dict:
-    """Route the whole board with the Freerouting autorouter (an external batch router) and import the result.
-
-    Useful for simple boards or as a last resort; prefer route_connection / route_nets, which keep you in control.
-    Existing tracks are kept (and treated as fixed) unless clear_existing=True. Run run_drc afterwards.
-    """
+    """Last resort: route the whole board with Freerouting (keeps existing tracks unless clear_existing)."""
     return STATE.require().autoroute( max_passes, timeout_s, clear_existing )
 
 
@@ -480,15 +513,26 @@ def delete_tracks( nets: list[str] | None = None, include_vias: bool = True ) ->
 # ====================================================================== visual feedback
 
 @tool( READ_ONLY )
-def render_schematic() -> list[Image]:
-    """Render the schematic pages as PNG images to check the drawing visually."""
-    return [ Image( path=p ) for p in STATE.require().render_schematic() ]
+def render_schematic( page: int = 1, high_res: bool = False ) -> list[Image | str]:
+    """Render one schematic page as a PNG (images are costly: render at milestones, not after every edit)."""
+    pages = STATE.require().render_schematic( high_res )
+
+    if not 1 <= page <= len( pages ):
+        raise ToolError( f"page must be 1 to {len( pages )}" )
+
+    out: list[Image | str] = [ Image( path=pages[page - 1] ) ]
+
+    if len( pages ) > 1:
+        out.append( f"page {page} of {len( pages )}" )
+
+    return out
 
 
 @tool( READ_ONLY )
-def render_board( view: Literal["top", "bottom", "copper", "3d_top", "3d_bottom"] = "top" ) -> Image:
+def render_board( view: Literal["top", "bottom", "copper", "3d_top", "3d_bottom"] = "top",
+                  high_res: bool = False ) -> Image:
     """Render the board as a PNG: a 2D layer view or a 3D view."""
-    return Image( path=STATE.require().render_board( view ) )
+    return Image( path=STATE.require().render_board( view, high_res ) )
 
 
 # ====================================================================== manufacturing
@@ -496,12 +540,7 @@ def render_board( view: Literal["top", "bottom", "copper", "3d_top", "3d_bottom"
 @tool()
 def export_fab_package( fab: Literal["jlcpcb", "pcbway", "generic"] = "jlcpcb", force: bool = False,
                         downgrade_to: Literal["10.0", "9.0"] | None = "10.0", include_step: bool = True ) -> dict:
-    """Produce everything a board house needs, after ERC and DRC pass.
-
-    Writes Gerbers and drill files (zipped), BOM, pick-and-place (CPL) in the fab's format, schematic PDF,
-    STEP model, and a copy of the project downgraded to an older KiCad version, into <project>/fab/<timestamp>/.
-    Refuses when ERC/DRC have errors or connections are unrouted, unless force=True.
-    """
+    """After ERC/DRC pass, write Gerbers, drill, BOM, CPL, PDF, STEP and a downgraded copy to <project>/fab/."""
     return STATE.require().export_fab_package( fab, force, downgrade_to, include_step )
 
 

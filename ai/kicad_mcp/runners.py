@@ -49,13 +49,13 @@ class KiCadCli:
 
     # ------------------------------------------------------------------ renders
 
-    def sch_png( self, sch: pathlib.Path, out_dir: pathlib.Path ) -> list[pathlib.Path]:
+    def sch_png( self, sch: pathlib.Path, out_dir: pathlib.Path, dpi: int = 300 ) -> list[pathlib.Path]:
         out_dir.mkdir( parents=True, exist_ok=True )
 
         for old in out_dir.glob( "*.png" ):
             old.unlink()
 
-        r = self( "sch", "export", "png", "--output", str( out_dir ), str( sch ) )
+        r = self( "sch", "export", "png", "--output", str( out_dir ), "--dpi", str( dpi ), str( sch ) )
 
         if not r.ok:
             raise RuntimeError( f"schematic render failed: {r.output}" )
@@ -76,10 +76,11 @@ class KiCadCli:
 
         return out
 
-    def pcb_render_3d( self, pcb: pathlib.Path, out: pathlib.Path, side: str = "top" ) -> pathlib.Path:
+    def pcb_render_3d( self, pcb: pathlib.Path, out: pathlib.Path, side: str = "top",
+                       size: tuple[int, int] = ( 1600, 1200 ) ) -> pathlib.Path:
         out.parent.mkdir( parents=True, exist_ok=True )
         r = self( "pcb", "render", "--output", str( out ), "--side", side, "--quality", "basic",
-                  "--width", "1600", "--height", "1200", str( pcb ), timeout=300 )
+                  "--width", str( size[0] ), "--height", str( size[1] ), str( pcb ), timeout=300 )
 
         if not r.ok:
             raise RuntimeError( f"3D render failed: {r.output}" )

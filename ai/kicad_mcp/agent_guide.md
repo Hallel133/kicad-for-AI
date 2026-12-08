@@ -28,6 +28,12 @@
 - A footprint that breaks a board-wide rule by itself (e.g. a USB-C receptacle whose pads sit 0.19 mm from its
   plastic pegs) gets a scoped rule, not a looser board rule:
   `set_custom_rule("USB-C pegs", "A.Parent == 'J1' || B.Parent == 'J1'", "hole_clearance", min=0.15)`.
+- `set_custom_rule(name, condition, constraint, min/opt/max, layer, severity)` writes the project's .kicad_dru.
+  condition is a KiCad rule expression over items A and B: `A.Parent == 'J1'`, `A.NetClass == 'Power'`,
+  `A.Type == 'Via'`. constraint: clearance, hole_clearance, hole_to_hole, edge_clearance, track_width,
+  via_diameter, hole_size, annular_width, courtyard_clearance, silk_clearance, thermal_relief_gap,
+  thermal_spoke_width, min_resolved_spokes, length, skew, diff_pair_gap. Values in mm except counts.
+  layer: "outer", "inner" or a layer name. severity: error (default), warning, info, ignore.
 - Lock connectors and mounting holes where they must be, then `auto_place(mode="optimize")`.
   Parts that belong to one pin go there by hand, and locked, before `auto_place`: decoupling capacitors within
   about 2 mm of their pin, USB-C CC resistors right beside the CC pins. Placed elsewhere they block each other's
@@ -47,13 +53,25 @@
 - Order: critical nets by hand first (power paths with wider tracks, crystals, USB/high-speed pairs short and
   direct), then `route_nets(skip_nets=["GND"])` for the rest, then GND pours (`add_zone`) on both layers and
   `refill_zones`, then `route_nets()` again for ground pads the pour could not reach.
-- `route_nets` keeps a route only if the ratsnest shrinks, rips up one blocking net and reroutes it when a
+- `route_nets` tries each connection directly, on B.Cu, shoving, with sideways doglegs, then through vias near
+  both ends. It keeps a route only if the ratsnest shrinks, rips up one blocking net and reroutes it when a
   connection is boxed in, and joins pour islands with checked stitching vias.
 - `add_zone(..., pad_connection="thermal_tht")` (default) gives through-hole pads thermals and SMD pads a solid
   connection; use "thermal", "solid" or "none" to change it.
 - `add_via(net, x, y, search_radius=1.0)` moves the via up to 1 mm to find a legal spot instead of failing.
 - `get_ratsnest` lists what is left. `autoroute` (Freerouting) is a last resort for simple boards.
 - Finish when `run_drc` reports 0 errors and 0 unrouted.
+
+## Keep it cheap
+Every result stays in the conversation and is paid for again on each later turn.
+- Batch: `route_nets` for many connections, `connect_pins` with all pins of a net in one call.
+- Render at milestones only (schematic done, placement done, routing done), not after every edit. `high_res=True`
+  only when a detail is unreadable.
+- `run_drc` / `run_erc` return counts per type and a few examples. Fix those, then drill into one type with
+  `type=...`; `detail="full"` is rarely needed.
+- Ask for what you need: `list_footprints(references=[...], include_pads=True)`, `get_netlist(nets=[...])`,
+  `get_ratsnest(nets=[...])`. Do not re-list everything after each move: edit results already report the
+  new state.
 
 ## Safety
 - Every edit is checkpointed. If a result looks wrong, `undo` restores the previous state exactly.

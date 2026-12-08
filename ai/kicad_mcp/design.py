@@ -54,6 +54,11 @@ from kicad_mcp._proto.schematic import schematic_types_pb2 as stypes
 NM_PER_MM = 1_000_000
 SCH_GRID_MM = 1.27
 
+# Image size drives its token cost (about width x height / 750, capped near 1.15 megapixels). An A4 page at
+# 100 dpi is just under the cap and still readable; high_res renders pay the full price.
+SCH_RENDER_DPI = 100
+RENDER_3D_SIZE = ( 1000, 750 )
+
 # Minimal project file; KiCad fills in every default it needs when it loads the project
 PROJECT_TEMPLATE = {
     "board": { "design_settings": { "defaults": {}, "rules": {} } },
@@ -169,7 +174,7 @@ class Design:
 
     def status( self ) -> dict:
         symbols = self.list_symbols()
-        footprints = self.list_footprints() if self.project.pcb.exists() else []
+        footprints = self.list_footprints( include_pads=False ) if self.project.pcb.exists() else []
 
         return {
             "project": str( self.project.pro ),
@@ -270,10 +275,13 @@ class Design:
                 "unit": s.unit,
                 "bbox_mm": { "x": mm( s.body_bbox.position.x_nm ), "y": mm( s.body_bbox.position.y_nm ),
                              "w": mm( s.body_bbox.size.x_nm ), "h": mm( s.body_bbox.size.y_nm ) },
-                "pins": [ { "number": p.number, "name": p.name, "at": pt( p.position ),
+                # Names equal to the number (or '~') and hidden=false carry no information: leave them out
+                "pins": [ { "number": p.number,
+                            "name": p.name if p.name not in ( "~", "", p.number ) else None,
+                            "at": pt( p.position ),
                             "exit": sai.PinExitDirection.Name( p.exit_direction )[4:].lower(),
                             "type": types.ElectricalPinType.Name( p.electrical_type )[4:].lower(),
-                            "net": p.net or None, "hidden": p.hidden } for p in s.pins ],
+                            "net": p.net or None, "hidden": True if p.hidden else None } for p in s.pins ],
             } )
 
         return out
@@ -473,7 +481,7 @@ class Design:
 
         return { "junctions_added": resp.junctions_added, "wires_split": resp.wires_split }
 
-    def netlist( self ) -> dict:
+    def netlist( self, only: list[str] | None = None ) -> dict:
         nets: dict[str, list[str]] = {}
         unconnected = []
 
@@ -489,11 +497,14 @@ class Design:
                 else:
                     unconnected.append( key )
 
+        if only:
+            return { "nets": { n: nets.get( n, [] ) for n in only } }
+
         return { "nets": dict( sorted( nets.items() ) ), "unconnected_pins": unconnected }
 
     # ================================================================== verification
 
-    def run_erc( self ) -> dict:
+    def run_erc( self, detail: str = "full", type: str | None = None ) -> dict:
         start = stasks.StartErcTask()
         start.document.CopyFrom( self.sch )
         token = self.call( start, self._task_start_type() ).token
@@ -515,7 +526,7 @@ class Design:
                                  "at_mm": pt( v.position ),
                                  "items": [ names.get( i.value, i.value ) for i in v.items ] } )
 
-        return _summarize( violations )
+        return _summarize( violations, detail, type )
 
     def _task_start_type( self ):
         from kicad_mcp._proto.common import tasks_pb2
@@ -533,7 +544,8 @@ class Design:
 
         return names
 
-    def run_drc( self, schematic_parity: bool = True, refill_zones: bool = True ) -> dict:
+    def run_drc( self, schematic_parity: bool = True, refill_zones: bool = True, detail: str = "full",
+                 type: str | None = None ) -> dict:
         if refill_zones:
             self.refill_zones()
 
@@ -558,8 +570,8 @@ class Design:
                                  "rule": v.violating_rule or None, "at_mm": pt( v.position ),
                                  "items": [ refs.get( i.value, i.value ) for i in v.items ] } )
 
-        out = _summarize( violations )
-        out["unrouted"] = self.ratsnest()["total_unrouted"]
+        out = _summarize( violations, detail, type )
+        out["unrouted"] = self.ratsnest( limit=0 )["total_unrouted"]
         return out
 
     def _footprint_names( self ) -> dict[str, str]:
@@ -592,8 +604,13 @@ class Design:
         with self.guard.edit( "update PCB from schematic", None, commit=False ):
             resp = self.call( req, anno.ForwardAnnotationResponse, timeout_ms=600_000 )
 
+        # The full report lists every footprint and field it touched; only problems need the agent's attention
+        problems = [ line for line in resp.report.splitlines()
+                     if re.search( r"error|warning|not found|missing|cannot|failed", line, re.IGNORECASE ) ]
+
         return { "errors": resp.error_count, "warnings": resp.warning_count,
-                 "new_footprints": resp.new_footprint_count, "report": resp.report[-6000:] }
+                 "new_footprints": resp.new_footprint_count, "changes": len( resp.report.splitlines() ),
+                 "report": "\n".join( problems )[-3000:] }
 
     # ================================================================== board setup
 
@@ -828,15 +845,20 @@ class Design:
 
     # ================================================================== placement
 
-    def list_footprints( self ) -> list[dict]:
+    def list_footprints( self, references: list[str] | None = None, include_pads: bool = True ) -> list[dict]:
         out = []
+        wanted = set( references or [] )
 
         for any_item in self._get_items( self.pcb, [ enums.KOT_PCB_FOOTPRINT ] ):
             fp = btypes.FootprintInstance()
             any_item.Unpack( fp )
+
+            if wanted and fp.reference_field.text.text.text not in wanted:
+                continue
+
             pads = []
 
-            for item in fp.definition.items:
+            for item in fp.definition.items if include_pads else []:
                 if item.Is( btypes.Pad.DESCRIPTOR ):
                     pad = btypes.Pad()
                     item.Unpack( pad )
@@ -1026,7 +1048,7 @@ class Design:
 
     def route_nets( self, nets: list[str] | None = None, skip_nets: list[str] | None = None,
                     width: float | None = None, allow_vias: bool = True, shove: bool = True,
-                    rip_up: bool = True, max_connections: int = 300 ) -> dict:
+                    rip_up: bool = True, max_connections: int = 300, detail: str = "full" ) -> dict:
         """Route unrouted connections one at a time, shortest first, trying progressively harder strategies."""
         skip = set( skip_nets or [] )
         routed: list[dict] = []
@@ -1068,9 +1090,16 @@ class Design:
                         "to_at": conn["to_at"], "message": result["message"] if result else "",
                         "blocked_by": result.get( "blocked_by", [] ) if result else [] }
 
-        remaining = self.ratsnest( nets )
-        return { "routed": len( routed ), "routes": routed[:100], "failed": list( failed.values() ),
-                 "unrouted_remaining": remaining["total_unrouted"], "per_net": remaining["per_net"] }
+        remaining = self.ratsnest( nets, limit=0 )
+        out = { "routed": len( routed ), "failed": list( failed.values() ),
+                "unrouted_remaining": remaining["total_unrouted"],
+                "per_net": { n: c for n, c in remaining["per_net"].items() if c } }
+
+        # The per-route list is long and rarely needed: the agent acts on the failures
+        if detail == "full":
+            out["routes"] = routed[:100]
+
+        return out
 
     def _route_one( self, conn: dict, width: float | None, allow_vias: bool, shove: bool,
                     has_pour: bool ) -> tuple[dict | None, dict | None, set[str]]:
@@ -1453,16 +1482,18 @@ class Design:
 
     # ================================================================== visual feedback
 
-    def render_schematic( self ) -> list[pathlib.Path]:
+    def render_schematic( self, high_res: bool = False ) -> list[pathlib.Path]:
         self.session.save_all()
-        return self.kicli.sch_png( self.project.sch, self.work / "render" / "sch" )
+        return self.kicli.sch_png( self.project.sch, self.work / "render" / "sch",
+                                   dpi=300 if high_res else SCH_RENDER_DPI )
 
-    def render_board( self, view: str = "top" ) -> pathlib.Path:
+    def render_board( self, view: str = "top", high_res: bool = False ) -> pathlib.Path:
         self.session.save_all()
         out = self.work / "render" / f"pcb-{view}.png"
 
         if view in ( "3d_top", "3d_bottom" ):
-            return self.kicli.pcb_render_3d( self.project.pcb, out, side=view[3:] )
+            return self.kicli.pcb_render_3d( self.project.pcb, out, side=view[3:],
+                                             size=( 1600, 1200 ) if high_res else RENDER_3D_SIZE )
 
         layers = { "top": [ "F.Cu", "F.Silkscreen", "F.Mask", "Edge.Cuts", "F.Courtyard" ],
                    "bottom": [ "B.Cu", "B.Silkscreen", "B.Mask", "Edge.Cuts", "B.Courtyard" ],
@@ -1477,8 +1508,8 @@ class Design:
 
     def export_fab_package( self, fab: str = "jlcpcb", force: bool = False, downgrade_to: str | None = "10.0",
                             include_step: bool = True ) -> dict:
-        erc = self.run_erc()
-        drc = self.run_drc( schematic_parity=True, refill_zones=True )
+        erc = self.run_erc( "summary" )
+        drc = self.run_drc( schematic_parity=True, refill_zones=True, detail="summary" )
         blocking = erc["errors"] + drc["errors"] + drc["unrouted"]
 
         if blocking and not force:
@@ -1604,11 +1635,37 @@ def _enum_name( msg, field: str ) -> str:
     return value.name.split( "_", 1 )[-1].lower() if value else str( getattr( msg, field ) )
 
 
-def _summarize( violations: list[dict] ) -> dict:
-    errors = [ v for v in violations if v["severity"] == "error" ]
-    warnings = [ v for v in violations if v["severity"] == "warning" ]
-    return { "errors": len( errors ), "warnings": len( warnings ), "violations": violations[:150],
-             "truncated": len( violations ) > 150 }
+def _summarize( violations: list[dict], detail: str = "full", type: str | None = None,
+                per_type: int = 3, limit: int = 150 ) -> dict:
+    """Count violations and pick the ones to report.
+
+    detail='summary' keeps *per_type* examples of each violation type, errors first, so a board with hundreds of
+    violations does not flood the agent's context; *type* reports only that type, up to *limit*.
+    """
+    errors = sum( v["severity"] == "error" for v in violations )
+    warnings = sum( v["severity"] == "warning" for v in violations )
+    by_type: dict[str, int] = {}
+
+    for v in violations:
+        by_type[v["type"]] = by_type.get( v["type"], 0 ) + 1
+
+    ranked = sorted( violations, key=lambda v: v["severity"] != "error" )
+
+    if type:
+        chosen = [ v for v in ranked if v["type"] == type ][:limit]
+    elif detail == "summary":
+        seen: dict[str, int] = {}
+        chosen = []
+
+        for v in ranked:
+            if seen.get( v["type"], 0 ) < per_type:
+                seen[v["type"]] = seen.get( v["type"], 0 ) + 1
+                chosen.append( v )
+    else:
+        chosen = ranked[:limit]
+
+    return { "errors": errors, "warnings": warnings, "by_type": by_type, "violations": chosen,
+             "truncated": len( chosen ) < ( by_type.get( type, 0 ) if type else len( violations ) ) }
 
 
 def _natural( s: str ):

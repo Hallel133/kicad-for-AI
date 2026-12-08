@@ -239,3 +239,56 @@ def test_private_config_has_library_tables( tmp_path, monkeypatch ):
     assert table.count( "(lib " ) == 2
     assert "Device.kicad_symdir" in table and "Device.kicad_sym\"" not in table
     assert "Resistor_SMD.pretty" in ( home / "9.0" / "fp-lib-table" ).read_text()
+
+
+# ---------------------------------------------------------------------- token economy
+
+def test_results_are_compact_json():
+    from kicad_mcp.server import to_text
+
+    text = to_text( { "at": [ 12.700000000000001, 100.0 ], "net": None, "pads": [], "ok": False } )
+    assert text == '{"at":[12.7,100],"ok":false}'
+
+
+def test_tool_schemas_are_slim():
+    import json
+    from kicad_mcp.server import mcp
+
+    tools = { t.name: t for t in asyncio.run( mcp.list_tools() ) }
+    schema = tools["route_connection"].input_schema
+    text = json.dumps( schema )
+
+    assert '"title"' not in text and '"null"' not in text
+    assert schema["properties"]["layer"] == { "type": "string" }
+    assert tools["run_drc"].output_schema is None
+
+
+def test_mcp_call_returns_compact_text( monkeypatch ):
+    from kicad_mcp import server
+
+    class Fake:
+        def status( self ):
+            return { "symbol_count": 2, "board": None, "unannotated": [] }
+
+    monkeypatch.setattr( server.STATE, "design", Fake() )
+    result = asyncio.run( server.mcp.call_tool( "project_status", {} ) )
+
+    assert result.content[0].text == '{"symbol_count":2}'
+    assert result.structured_content is None
+
+
+def test_violation_summary_keeps_examples_per_type():
+    violations = [ { "severity": "warning", "type": "silk_overlap" } ] * 40 \
+                 + [ { "severity": "error", "type": "clearance" } ] * 5
+
+    summary = design._summarize( violations, "summary" )
+    assert summary["errors"] == 5 and summary["warnings"] == 40
+    assert summary["by_type"] == { "silk_overlap": 40, "clearance": 5 }
+    assert [ v["type"] for v in summary["violations"] ] == [ "clearance" ] * 3 + [ "silk_overlap" ] * 3
+    assert summary["truncated"]
+
+    one = design._summarize( violations, "summary", type="clearance" )
+    assert len( one["violations"] ) == 5 and not one["truncated"]
+
+    full = design._summarize( violations, "full" )
+    assert len( full["violations"] ) == 45 and not full["truncated"]
